@@ -39,7 +39,7 @@ The container includes all necessary build tools for compiling native Node.js ad
 pnpm --filter @jamiephan/casclib rebuild
 
 # Build all packages
-pnpm rebuild
+pnpm run rebuild
 
 # Run tests
 pnpm test

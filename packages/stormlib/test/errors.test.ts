@@ -1,3 +1,4 @@
+import { describe, it, expect, vi } from 'vitest';
 import { StormError, StormErrorCode } from "../lib";
 import { invoke, invokeAsync } from "../lib/errors";
 
@@ -79,7 +80,7 @@ describe("StormError", () => {
 });
 
 describe("dispose.ts Symbol.dispose polyfill", () => {
-  it("defines Symbol.dispose when the runtime doesn't already have it", () => {
+  it("defines Symbol.dispose when the runtime doesn't already have it", async () => {
     // Symbol.dispose itself is a non-configurable, non-writable property on
     // the real Symbol object, so it cannot be deleted to simulate an older
     // runtime. Swap the global Symbol binding (which IS writable) for a
@@ -88,14 +89,13 @@ describe("dispose.ts Symbol.dispose polyfill", () => {
     const fakeSymbol: any = (...args: unknown[]) => RealSymbol(...args);
     fakeSymbol.for = RealSymbol.for.bind(RealSymbol);
     (globalThis as any).Symbol = fakeSymbol;
-    jest.resetModules();
+    vi.resetModules();
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { kDispose } = require("../lib/dispose");
+      const { kDispose } = await import("../lib/dispose.js");
       expect(fakeSymbol.dispose).toBe(kDispose);
     } finally {
       (globalThis as any).Symbol = RealSymbol;
-      jest.resetModules();
+      vi.resetModules();
     }
   });
 });

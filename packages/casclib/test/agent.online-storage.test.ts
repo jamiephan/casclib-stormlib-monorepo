@@ -1,3 +1,4 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { Storage, File } from "../lib";
 import * as fs from "fs";
 import * as os from "os";

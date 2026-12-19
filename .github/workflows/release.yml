@@ -40,16 +40,18 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15-intel, macos-15]
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
+      # Only the released package's upstream submodule, shallow.
+      - run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # --ignore-scripts: skip compiling every workspace addon on install; prebuildify below
+      # is the only native compile, and tests load its output.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - working-directory: ${{ matrix.path }}
-        run: pnpm run build && pnpm run prebuild && pnpm test
+        run: pnpm run build && pnpm run prebuildify && pnpm test
       - id: pkg
         shell: bash
         run: echo "name=$(basename ${{ matrix.path }})" >> "$GITHUB_OUTPUT"
@@ -70,16 +72,17 @@ jobs:
         path: ${{ fromJSON(needs.release-please.outputs.paths_released) }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
+      # Only the released package's upstream submodule, shallow.
+      - run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: npm install -g npm@latest
-      - run: pnpm install --frozen-lockfile
+      # --ignore-scripts: no native compile — the downloaded prebuilds are what gets published.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - id: pkg
         run: echo "name=$(basename ${{ matrix.path }})" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
@@ -93,9 +96,10 @@ jobs:
           for p in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
             ls prebuilds/$p/*.node
           done
-      # prepublishOnly (`pnpm rebuild`) builds dist/ and picks up the downloaded prebuilds.
+      # Build dist/ (tsc + ESM wrapper) — the install above skipped all scripts. The tarball
+      # ships dist/ + the downloaded prebuilds/; no native compile happens here.
       - working-directory: ${{ matrix.path }}
-        run: npm publish --provenance --access public
+        run: pnpm run build && npm publish --provenance --access public
       # release-please creates the release as a draft (release-please-config.json `draft`) and
       # can't template titles/bodies. After npm publish succeeds: set the project title, prepend
       # .github/release-notes-header.md to release-please's changelog, and make it public.

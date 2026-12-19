@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "commonjs",
+    "module": "node20",
     "lib": ["ES2022"],
     "declaration": true,
     "declarationMap": true,
@@ -15,9 +15,8 @@
     "strict": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "moduleResolution": "node",
-    "ignoreDeprecations": "6.0",
-    "types": ["node", "jest"],
+    "moduleResolution": "node16",
+    "types": ["node"],
     "incremental": false
   }
 }

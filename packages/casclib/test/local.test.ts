@@ -4,6 +4,7 @@
  * Covers the error-translation layer, the File wrapper (via CascOpenLocalFile,
  * which works on plain disk files), and storage lifecycle/error paths.
  */
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import {
   Storage,
   File,
@@ -110,7 +111,7 @@ describe("Storage error paths (offline)", () => {
     const storage = new Storage();
     try {
       storage.open(path.join(TEST_DIR, "no-such-storage"));
-      fail("expected open() to throw");
+      expect.unreachable("expected open() to throw");
     } catch (err) {
       expect(err).toBeInstanceOf(CascError);
       expect((err as CascError).code).toBeGreaterThan(0);
@@ -149,10 +150,10 @@ describe("extractFiles path traversal guard (offline)", () => {
     const outDir = path.join(TEST_DIR, "extract-guard");
     const evilName = "../../evil.txt";
     const safeName = "sub/dir/ok.txt";
-    jest
+    vi
       .spyOn(storage, "findAllFiles")
       .mockReturnValue([fakeEntry(evilName), fakeEntry("..\\evil2.txt"), fakeEntry(safeName)]);
-    const extractSpy = jest
+    const extractSpy = vi
       .spyOn(storage, "extractFile")
       .mockImplementation((_name: string, destination: string) => {
         fs.writeFileSync(destination, "x");
@@ -169,7 +170,7 @@ describe("extractFiles path traversal guard (offline)", () => {
       expect(fs.existsSync(path.join(outDir, "sub", "dir", "ok.txt"))).toBe(true);
       expect(fs.existsSync(path.join(TEST_DIR, "evil.txt"))).toBe(false);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
       fs.rmSync(outDir, { recursive: true, force: true });
     }
   });
@@ -177,10 +178,10 @@ describe("extractFiles path traversal guard (offline)", () => {
   it("extractFilesAsync applies the same guard", async () => {
     const storage = new Storage();
     const outDir = path.join(TEST_DIR, "extract-guard-async");
-    jest
+    vi
       .spyOn(storage, "findAllFiles")
       .mockReturnValue([fakeEntry("../escape.txt"), fakeEntry("ok.txt")]);
-    jest.spyOn(storage, "extractFileAsync").mockImplementation(async (_name, destination) => {
+    vi.spyOn(storage, "extractFileAsync").mockImplementation(async (_name, destination) => {
       fs.writeFileSync(destination, "x");
       return 1;
     });
@@ -191,7 +192,7 @@ describe("extractFiles path traversal guard (offline)", () => {
       expect(fs.existsSync(path.join(outDir, "ok.txt"))).toBe(true);
       expect(fs.existsSync(path.join(TEST_DIR, "escape.txt"))).toBe(false);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
       fs.rmSync(outDir, { recursive: true, force: true });
     }
   });
@@ -279,22 +280,21 @@ describe("Constants (offline)", () => {
     expect(FILE_END).toBe(2);
   });
 
-  it("CASCLIB_VERSION falls back to 0x0300 when the native addon doesn't export it", () => {
-    jest.resetModules();
-    jest.doMock("../lib/bindings", () => ({ native: {} }));
+  it("CASCLIB_VERSION falls back to 0x0300 when the native addon doesn't export it", async () => {
+    vi.resetModules();
+    vi.doMock("../lib/bindings", () => ({ native: {} }));
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const constants = require("../lib/constants");
+      const constants = await import("../lib/constants.js");
       expect(constants.CASCLIB_VERSION).toBe(0x0300);
     } finally {
-      jest.dontMock("../lib/bindings");
-      jest.resetModules();
+      vi.doUnmock("../lib/bindings");
+      vi.resetModules();
     }
   });
 });
 
 describe("dispose.ts Symbol.dispose polyfill (offline)", () => {
-  it("defines Symbol.dispose when the runtime doesn't already have it", () => {
+  it("defines Symbol.dispose when the runtime doesn't already have it", async () => {
     // Symbol.dispose itself is a non-configurable, non-writable property on
     // the real Symbol object, so it cannot be deleted to simulate an older
     // runtime. Swap the global Symbol binding (which IS writable) for a
@@ -303,14 +303,13 @@ describe("dispose.ts Symbol.dispose polyfill (offline)", () => {
     const fakeSymbol: any = (...args: unknown[]) => RealSymbol(...args);
     fakeSymbol.for = RealSymbol.for.bind(RealSymbol);
     (globalThis as any).Symbol = fakeSymbol;
-    jest.resetModules();
+    vi.resetModules();
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { kDispose } = require("../lib/dispose");
+      const { kDispose } = await import("../lib/dispose.js");
       expect(fakeSymbol.dispose).toBe(kDispose);
     } finally {
       (globalThis as any).Symbol = RealSymbol;
-      jest.resetModules();
+      vi.resetModules();
     }
   });
 });
@@ -320,8 +319,8 @@ describe("Storage extractFiles error handling (offline)", () => {
 
   it("extractFiles() reports a file as failed when extraction throws", () => {
     const storage = new Storage();
-    jest.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
-    jest.spyOn(storage, "extractFile").mockImplementation(() => {
+    vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
+    vi.spyOn(storage, "extractFile").mockImplementation(() => {
       throw new CascError("extraction failed");
     });
     try {
@@ -329,14 +328,14 @@ describe("Storage extractFiles error handling (offline)", () => {
       expect(extracted).toEqual([]);
       expect(failed).toEqual(["broken.txt"]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
   it("extractFilesAsync() reports a file as failed when extraction throws", async () => {
     const storage = new Storage();
-    jest.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
-    jest.spyOn(storage, "extractFileAsync").mockImplementation(async () => {
+    vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
+    vi.spyOn(storage, "extractFileAsync").mockImplementation(async () => {
       throw new CascError("extraction failed");
     });
     try {
@@ -344,20 +343,20 @@ describe("Storage extractFiles error handling (offline)", () => {
       expect(extracted).toEqual([]);
       expect(failed).toEqual(["broken.txt"]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
   it("extractFilesAsync() accepts a RegExp pattern", async () => {
     const storage = new Storage();
-    jest.spyOn(storage, "findFilesMatching").mockReturnValue([fakeEntry("match.txt")]);
-    jest.spyOn(storage, "extractFileAsync").mockImplementation(async () => 1);
+    vi.spyOn(storage, "findFilesMatching").mockReturnValue([fakeEntry("match.txt")]);
+    vi.spyOn(storage, "extractFileAsync").mockImplementation(async () => 1);
     try {
       const { extracted, failed } = await storage.extractFilesAsync(path.join(TEST_DIR, "extract-regex-async"), /match/);
       expect(extracted).toEqual(["match.txt"]);
       expect(failed).toEqual([]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
@@ -369,15 +368,15 @@ describe("Storage extractFiles error handling (offline)", () => {
     "extractFiles() rejects a Windows drive-relative path that escapes the output root",
     () => {
       const storage = new Storage();
-      jest.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("D:evil.txt")]);
-      const extractSpy = jest.spyOn(storage, "extractFile").mockReturnValue(1);
+      vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("D:evil.txt")]);
+      const extractSpy = vi.spyOn(storage, "extractFile").mockReturnValue(1);
       try {
         const { extracted, failed } = storage.extractFiles(path.join(TEST_DIR, "extract-drive-escape"));
         expect(failed).toEqual(["D:evil.txt"]);
         expect(extracted).toEqual([]);
         expect(extractSpy).not.toHaveBeenCalled();
       } finally {
-        jest.restoreAllMocks();
+        vi.restoreAllMocks();
       }
     }
   );
@@ -386,34 +385,34 @@ describe("Storage extractFiles error handling (offline)", () => {
 describe("Storage file enumeration defaults and fallbacks (offline)", () => {
   it("files()/findAllFiles()/getFileNames() default the mask to '*' and stop on an empty result", () => {
     const storage = new Storage();
-    const findFirstSpy = jest.spyOn(storage, "findFirstFile").mockReturnValue(null);
+    const findFirstSpy = vi.spyOn(storage, "findFirstFile").mockReturnValue(null);
     try {
       expect([...storage.files()]).toEqual([]);
       expect(findFirstSpy).toHaveBeenCalledWith("*", undefined);
       expect(storage.findAllFiles()).toEqual([]);
       expect(storage.getFileNames()).toEqual([]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
   it("getTotalFileCount() falls back to 0 when fileCount is missing", () => {
     const storage = new Storage();
-    jest.spyOn(storage, "getStorageInfo").mockReturnValue({});
+    vi.spyOn(storage, "getStorageInfo").mockReturnValue({});
     try {
       expect(storage.getTotalFileCount()).toBe(0);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
   it("getProductInfo() falls back to an empty codeName and 0 buildNumber", () => {
     const storage = new Storage();
-    jest.spyOn(storage, "getStorageInfo").mockReturnValue({});
+    vi.spyOn(storage, "getStorageInfo").mockReturnValue({});
     try {
       expect(storage.getProductInfo()).toEqual({ codeName: "", buildNumber: 0 });
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 });
@@ -422,11 +421,11 @@ describe("Storage [Symbol.iterator] (offline)", () => {
   it("iterating a Storage yields every file from files()", () => {
     const storage = new Storage();
     const entries = [{ fileName: "a.txt" }, { fileName: "b.txt" }];
-    jest.spyOn(storage, "files").mockReturnValue(entries[Symbol.iterator]() as any);
+    vi.spyOn(storage, "files").mockReturnValue(entries[Symbol.iterator]() as any);
     try {
       expect([...storage]).toEqual(entries);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 });

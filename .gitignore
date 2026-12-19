@@ -68,5 +68,5 @@ test-data/
 
 .pnpm-store
 
-# Jest coverage report
+# Vitest coverage report
 packages/*/report.json 

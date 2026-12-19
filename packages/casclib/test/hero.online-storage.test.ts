@@ -1,3 +1,4 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { Storage, File, withStorage, CascError } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
@@ -587,7 +588,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
         const s = new Storage();
         try {
           s.open("/non/existent/casc/storage");
-          fail("expected open() to throw");
+          expect.unreachable("expected open() to throw");
         } catch (err) {
           expect(err).toBeInstanceOf(CascError);
           expect(typeof (err as CascError).code).toBe("number");

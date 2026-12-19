@@ -44,7 +44,7 @@ The build happens in **three stages**:
    - Uses `createRequire()` pattern to re-export CommonJS as ESM
    - Enables dual-format support without dual compilation
 
-**Run with**: `pnpm rebuild` (runs all stages) or `pnpm build` (TypeScript + ESM only)
+**Run with**: `pnpm run rebuild` (runs all stages) or `pnpm build` (TypeScript + ESM only)
 
 ### Module System Design
 
@@ -62,7 +62,7 @@ The build happens in **three stages**:
 ```bash
 git clone --recurse-submodules https://github.com/jamiephan/casclib-stormlib-monorepo.git
 pnpm install
-pnpm rebuild  # Compiles native addons + TypeScript
+pnpm run rebuild  # Compiles native addons + TypeScript
 ```
 
 **Critical**: Always use `--recurse-submodules` - third-party C++ code lives in git submodules.
@@ -76,7 +76,7 @@ pnpm build  # Just TypeScript + ESM wrapper
 
 **Native binding changes** (src/\*.cpp, binding.gyp):
 ```bash
-pnpm rebuild  # Full recompile
+pnpm run rebuild  # Full recompile
 ```
 
 **When to recompile**:
@@ -100,7 +100,7 @@ pnpm -r --filter casclib test  # Single package
 ```
 
 **Test conventions**:
-- Jest with `ts-jest` preset
+- Vitest (`vitest.config.ts` per package), test files type-checked via `pnpm typecheck`
 - Tests in `test/*.test.ts`
 - **casclib tests** download from Blizzard CDN (`*hero*us` = Heroes of the Storm US server)
 - Tests create temp directories - cleanup in `afterEach()`
@@ -125,7 +125,7 @@ pnpm -r --filter casclib test  # Single package
 → Git submodules not initialized: `git submodule update --init --recursive`
 
 **Import errors after changes**
-→ Forgot to run build: `pnpm build` (TypeScript) or `pnpm rebuild` (native)
+→ Forgot to run build: `pnpm build` (TypeScript) or `pnpm run rebuild` (native)
 
 **ESM imports broken**
 → Missing `.mjs` files: `node ../../scripts/generate-esm.js` ran?
@@ -213,7 +213,7 @@ Pattern: Classes with `open()` need `close()`. Document in method JSDoc.
 
 ## CI/CD Notes
 
-**Multi-platform testing**: [.github/workflows/build.yml](.github/workflows/build.yml) tests on Linux/Windows × Node 22
+**Multi-platform testing**: [.github/workflows/pr-test.yml](.github/workflows/pr-test.yml) tests linux/win/mac × x64/arm64 on Node 26
 
 **Platform-specific dependencies**:
 - Linux: `build-essential`, `zlib1g-dev`, `libbz2-dev`

@@ -6,7 +6,7 @@ import type { Storage } from './storage';
 type OpenOptions = { online?: boolean };
 
 async function withStorage(source: string, options: OpenOptions, action: (storage: Storage) => Promise<void>): Promise<void> {
-  const { Storage } = await import('./storage');
+  const { Storage } = await import('./storage.js');
   const storage = options.online
     ? await Storage.openOnlineAsync(source)
     : await Storage.openAsync(source);

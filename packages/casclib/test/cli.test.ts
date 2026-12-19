@@ -1,3 +1,4 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -5,8 +6,8 @@ import * as path from 'node:path';
 import { createCli } from '../lib/cli';
 import { Storage } from '../lib/storage';
 
-jest.mock('../lib/storage', () => ({
-  Storage: { openAsync: jest.fn(), openOnlineAsync: jest.fn() }
+vi.mock('../lib/storage', () => ({
+  Storage: { openAsync: vi.fn(), openOnlineAsync: vi.fn() }
 }));
 
 const packageRoot = path.resolve(__dirname, '..');
@@ -15,30 +16,30 @@ const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, ...args
 const parse = (...args: string[]) => createCli().parseAsync(args, { from: 'user' });
 const payload = Buffer.from([0, 255, 128, 13, 10, 42, 0]);
 const storage = {
-  close: jest.fn(),
-  getProductInfo: jest.fn(),
-  getTotalFileCount: jest.fn(),
-  files: jest.fn(),
-  readFileAsync: jest.fn()
+  close: vi.fn(),
+  getProductInfo: vi.fn(),
+  getTotalFileCount: vi.fn(),
+  files: vi.fn(),
+  readFileAsync: vi.fn()
 };
 let output: Buffer[];
 let directory: string;
 
 beforeAll(() => {
-  execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', packageRoot]);
+  execFileSync(process.execPath, [path.join(path.dirname(require.resolve('typescript/package.json')), 'bin', 'tsc'), '-p', packageRoot]);
 });
 
 beforeEach(() => {
-  jest.resetAllMocks();
+  vi.resetAllMocks();
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'casclib-cli-'));
   output = [];
-  jest.spyOn(process.stdout, 'write').mockImplementation((chunk, callback?: BufferEncoding | ((error?: Error | null) => void)) => {
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, callback?: BufferEncoding | ((error?: Error | null) => void)) => {
     output.push(Buffer.from(chunk));
     if (typeof callback === 'function') callback();
     return true;
   });
-  jest.mocked(Storage.openAsync).mockResolvedValue(storage as unknown as Storage);
-  jest.mocked(Storage.openOnlineAsync).mockResolvedValue(storage as unknown as Storage);
+  vi.mocked(Storage.openAsync).mockResolvedValue(storage as unknown as Storage);
+  vi.mocked(Storage.openOnlineAsync).mockResolvedValue(storage as unknown as Storage);
   storage.getProductInfo.mockReturnValue({ codeName: 'hero', buildNumber: 123 });
   storage.getTotalFileCount.mockReturnValue(1);
   storage.files.mockReturnValue([{ fileName: 'folder/data.bin', fileSize: payload.length }]);
@@ -46,7 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  jest.restoreAllMocks();
+  vi.restoreAllMocks();
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
@@ -133,7 +134,7 @@ describe('casclib CLI', () => {
   });
 
   it('propagates an open failure without attempting operations', async () => {
-    jest.mocked(Storage.openOnlineAsync).mockRejectedValue(new Error('CDN unavailable'));
+    vi.mocked(Storage.openOnlineAsync).mockRejectedValue(new Error('CDN unavailable'));
     await expect(parse('info', 'cache*hero', '--online')).rejects.toThrow('CDN unavailable');
     expect(storage.getProductInfo).not.toHaveBeenCalled();
     expect(storage.close).not.toHaveBeenCalled();

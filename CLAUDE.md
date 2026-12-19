@@ -18,10 +18,10 @@ Submodules are required — without them the native build fails on missing `Casc
 ```bash
 git submodule update --init --recursive   # if cloned without --recurse-submodules
 pnpm install
-pnpm rebuild   # node-gyp compile + tsc + ESM wrapper
+pnpm run rebuild   # node-gyp compile + tsc + ESM wrapper
 ```
 
-Toolchain: pnpm 10 (version pinned via root `packageManager` field), Node ≥18 (CI/release uses Node 24). Windows needs VS build tools; Linux needs `build-essential`, `zlib1g-dev`, `libbz2-dev`; macOS needs Xcode CLT (`xcode-select --install`) — system zlib/bzip2 are linked for stormlib.
+Toolchain: pnpm 10 (version pinned via root `packageManager` field), Node ≥26 (latest LTS; CI/release use Node 26). Windows needs VS build tools; Linux needs `build-essential`, `zlib1g-dev`, `libbz2-dev`; macOS needs Xcode CLT (`xcode-select --install`) — system zlib/bzip2 are linked for stormlib.
 
 `.npmrc` sets `node-linker=hoisted` — pnpm flattens all deps into the root `node_modules` (npm/yarn style). No per-package `node_modules` directories. Don't switch to isolated linker without a reason; native addon resolution and `node -p "require('node-addon-api').include"` already work under hoisted layout.
 
@@ -31,11 +31,13 @@ Root-level (run from repo root, fan out to all packages via `pnpm -r`):
 
 ```bash
 pnpm build           # tsc + generate-esm only (no native recompile)
-pnpm rebuild         # node-gyp-build + tsc + ESM (use after touching src/*.cpp or binding.gyp)
+pnpm run rebuild     # node-gyp-build + tsc + ESM (use after touching src/*.cpp or binding.gyp)
 pnpm test            # all packages
 pnpm test:coverage   # with coverage
 pnpm clean           # node-gyp clean + rimraf dist
 ```
+
+Always `pnpm run rebuild`, never bare `pnpm rebuild` — `rebuild` is a pnpm built-in (re-runs dependency install scripts) that shadows the script of the same name and silently skips tsc.
 
 Per-package (run from `packages/casclib/` or `packages/stormlib/`, or with `--filter`):
 
@@ -45,12 +47,13 @@ pnpm --filter @jamiephan/stormlib test:coverage
 pnpm --filter @jamiephan/casclib build
 ```
 
-Single test file / test name (Jest via ts-jest):
+Single test file / test name (Vitest):
 
 ```bash
 cd packages/casclib
-npx jest test/hero.online-storage.test.ts
-npx jest -t "should open online storage"
+npx vitest run test/hero.online-storage.test.ts
+npx vitest run -t "should open online storage"
+pnpm typecheck   # tsc --noEmit over test/ + lib/ (Vitest does not type-check)
 ```
 
 Native-only rebuild (skip tsc):
@@ -62,7 +65,7 @@ npx node-gyp rebuild
 
 ## Build pipeline (three stages)
 
-1. **Native** (`node-gyp-build`, triggered by `install` script): compiles `src/*.cpp` + every upstream `.cpp` listed in `binding.gyp` into `build/Release/{casclib,stormlib}.node`. `prebuildify --napi --strip` produces redistributable binaries under `prebuilds/`. Runtime resolution uses `node-gyp-build` (loads prebuilt if matching arch/platform, otherwise compiles from source).
+1. **Native** (`node-gyp-build`, triggered by `install` script): compiles `src/*.cpp` + every upstream `.cpp` listed in `binding.gyp` into `build/Release/{casclib,stormlib}.node`. `pnpm run prebuildify` (`prebuildify --napi --strip`) produces redistributable binaries under `prebuilds/`. Don't name that script `prebuild`: pnpm treats it as a pre-hook of `build` and would recompile natively on every `pnpm build`. Runtime resolution uses `node-gyp-build` (loads prebuilt if matching arch/platform, otherwise compiles from source).
 2. **TypeScript** (`tsc`): `lib/*.ts` → `dist/*.js` + `.d.ts`. Target ES2022, CommonJS, strict mode.
 3. **ESM wrapper** (`scripts/generate-esm.js`): introspects exported names from `dist/index.js`, emits `dist/index.mjs` using `createRequire(import.meta.url)('./index.js')` and re-exports every named binding. `package.json` `exports` map routes `import` → `.mjs`, `require` → `.js`. Reason: `.node` addons are inherently CJS; this avoids dual compilation.
 
@@ -77,7 +80,7 @@ Each package exposes both layers from the same entry point (`lib/index.ts` only 
 
 Other TS modules per package: `lib/errors.ts` (`CascError`/`StormError` + `invoke`/`invokeAsync` translation helpers), `lib/constants.ts` (constants), `lib/dispose.ts` (`Symbol.dispose` polyfill).
 
-Errors: the native layer attaches `code` (numeric, from `GetCascError`/`SErrGetLastError`) and `codeName` (e.g. `"ERROR_FILE_NOT_FOUND"`) to every thrown error/rejection. Wrapper methods route native calls through `invoke()`/`invokeAsync()`, which rethrow as `CascError`/`StormError`. Detection in `from()` is shape-based, not `instanceof Error` — native errors come from the real Node realm and fail `instanceof` under Jest's VM contexts.
+Errors: the native layer attaches `code` (numeric, from `GetCascError`/`SErrGetLastError`) and `codeName` (e.g. `"ERROR_FILE_NOT_FOUND"`) to every thrown error/rejection. Wrapper methods route native calls through `invoke()`/`invokeAsync()`, which rethrow as `CascError`/`StormError`. Detection in `from()` is shape-based, not `instanceof Error` — native errors come from the real Node realm and can fail `instanceof` across realms/test-runner sandboxes.
 
 Rule when adding methods: native binding name = upstream C name (no case change, no prefix strip). Wrapper method = simplified camelCase. Helper methods that don't exist upstream (e.g., `fileExists`, `readFileAll`, `openAsync`) use camelCase in both layers.
 
@@ -98,7 +101,9 @@ Adding a new native method requires four edits in lockstep:
 
 ## Tests
 
-Jest + ts-jest. Test files: `packages/*/test/*.test.ts`.
+Vitest (`packages/*/vitest.config.ts`); import `describe`/`it`/`expect`/`vi` from `vitest` explicitly (no globals). Test files: `packages/*/test/*.test.ts`, type-checked separately by `pnpm typecheck` (`test/tsconfig.json`), which CI runs before tests. Vitest enforces timeouts on sync tests too (Jest did not) — casclib sets `testTimeout: 60_000` for the CDN suites. To re-import a module fresh, use `vi.resetModules()` + `vi.doMock()` + `await import("../lib/x.js")`, not `require()`.
+
+TypeScript 7 (pinned `7.1.2`): root `tsconfig.json` uses `module: node20` + `moduleResolution: node16`, still emitting CommonJS. Relative dynamic `import()` in `lib/` needs a `.js` extension (it stays a real ESM import, e.g. the lazy loads in `lib/cli.ts`).
 
 **casclib tests hit Blizzard CDN** — `*.online-storage.test.ts` connect to live TACT product endpoints (`hero`, `s2`, `agent`, `rtro`) and download into a temp cache. They are slow and network-dependent; CI runs them on every PR. Cleanup happens in `afterEach()`.
 

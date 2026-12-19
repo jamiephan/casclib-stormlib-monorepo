@@ -1,3 +1,4 @@
+import { describe, it, test, expect, beforeAll, afterAll, vi } from 'vitest';
 import {
   Archive,
   StormError,
@@ -320,8 +321,8 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
 
   it("extractFiles() reports a file as failed when extraction throws", () => {
     const archive = new Archive();
-    jest.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
-    jest.spyOn(archive, "extractFile").mockImplementation(() => {
+    vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
+    vi.spyOn(archive, "extractFile").mockImplementation(() => {
       throw new StormError("extraction failed");
     });
     try {
@@ -329,7 +330,7 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
       expect(extracted).toEqual([]);
       expect(failed).toEqual(["broken.txt"]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 
@@ -341,23 +342,23 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
     "extractFiles() rejects a Windows drive-relative path that escapes the output root",
     () => {
       const archive = new Archive();
-      jest.spyOn(archive, "findFiles").mockReturnValue([{ name: "D:evil.txt" } as any]);
-      const extractSpy = jest.spyOn(archive, "extractFile").mockReturnValue(true);
+      vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "D:evil.txt" } as any]);
+      const extractSpy = vi.spyOn(archive, "extractFile").mockReturnValue(true);
       try {
         const { extracted, failed } = archive.extractFiles(getTestDir("extract-drive-escape"));
         expect(failed).toEqual(["D:evil.txt"]);
         expect(extracted).toEqual([]);
         expect(extractSpy).not.toHaveBeenCalled();
       } finally {
-        jest.restoreAllMocks();
+        vi.restoreAllMocks();
       }
     }
   );
 
   it("extractFilesAsync() reports a file as failed when extraction throws", async () => {
     const archive = new Archive();
-    jest.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
-    jest.spyOn(archive, "extractFileAsync").mockImplementation(async () => {
+    vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
+    vi.spyOn(archive, "extractFileAsync").mockImplementation(async () => {
       throw new StormError("extraction failed");
     });
     try {
@@ -365,7 +366,7 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
       expect(extracted).toEqual([]);
       expect(failed).toEqual(["broken.txt"]);
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
     }
   });
 });
@@ -541,19 +542,19 @@ describe("Archive.addBuffer() failure handling", () => {
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
       const fakeFile = {
-        write: jest.fn(() => {
+        write: vi.fn(() => {
           throw new StormError("write failed", 112, "ERROR_DISK_FULL");
         }),
-        finish: jest.fn(),
-        close: jest.fn()
+        finish: vi.fn(),
+        close: vi.fn()
       };
-      jest.spyOn(archive, "createFile").mockReturnValue(fakeFile as any);
+      vi.spyOn(archive, "createFile").mockReturnValue(fakeFile as any);
 
       expect(() => archive.addBuffer("f.bin", Buffer.from("x"))).toThrow("write failed");
       expect(fakeFile.close).toHaveBeenCalled();
       expect(fakeFile.finish).not.toHaveBeenCalled();
     } finally {
-      jest.restoreAllMocks();
+      vi.restoreAllMocks();
       archive.close();
     }
   });

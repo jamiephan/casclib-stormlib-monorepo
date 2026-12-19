@@ -5,8 +5,8 @@ import { existsSync } from 'node:fs';
 import type { Archive } from './archive';
 
 async function withArchive(source: string, writable: boolean, action: (archive: Archive) => Promise<void>): Promise<void> {
-  const { Archive } = await import('./archive');
-  const { MPQ_OPEN_READ_ONLY } = await import('./constants');
+  const { Archive } = await import('./archive.js');
+  const { MPQ_OPEN_READ_ONLY } = await import('./constants.js');
   const archive = await Archive.openAsync(source, { flags: writable ? 0 : MPQ_OPEN_READ_ONLY });
   try {
     await action(archive);
@@ -86,8 +86,8 @@ export function createCli(): Command {
   command('create', 'Create a new empty MPQ archive')
     .action(async (destination: string) => {
       if (existsSync(destination)) throw new Error(`Destination already exists: ${destination}`);
-      const { Archive } = await import('./archive');
-      const { MPQ_CREATE_LISTFILE } = await import('./constants');
+      const { Archive } = await import('./archive.js');
+      const { MPQ_CREATE_LISTFILE } = await import('./constants.js');
       const archive = Archive.create(destination, { flags: MPQ_CREATE_LISTFILE });
       archive.close();
     });
@@ -98,7 +98,7 @@ export function createCli(): Command {
     .option('--replace', 'Allow replacing an existing archive entry')
     .action(async (archivePath: string, source: string, name: string, options: { replace?: boolean }) => {
       await withArchive(archivePath, true, async archive => {
-        const { MPQ_FILE_COMPRESS, MPQ_FILE_REPLACEEXISTING } = await import('./constants');
+        const { MPQ_FILE_COMPRESS, MPQ_FILE_REPLACEEXISTING } = await import('./constants.js');
         archive.addFile(source, name, {
           flags: MPQ_FILE_COMPRESS | (options.replace ? MPQ_FILE_REPLACEEXISTING : 0)
         });

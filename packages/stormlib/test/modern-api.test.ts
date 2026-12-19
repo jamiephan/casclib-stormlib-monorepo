@@ -1,3 +1,4 @@
+import { describe, it, test, expect, beforeAll, afterAll } from 'vitest';
 import { Archive, StormError, withArchiveAsync } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
@@ -121,7 +122,7 @@ describe("StormError", () => {
     const archive = new Archive();
     try {
       archive.open(path.join(getTestDir("storm-error"), "missing.mpq"));
-      fail("expected open() to throw");
+      expect.unreachable("expected open() to throw");
     } catch (err) {
       expect(err).toBeInstanceOf(StormError);
       expect(typeof (err as StormError).code).toBe("number");
