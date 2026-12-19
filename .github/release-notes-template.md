@@ -1,3 +1,8 @@
+## Change Log
+${CHANGELOG}
+
+**Full Changelog**: ${COMPARE_URL}
+
 ## Installation
 ```bash
 npm install @jamiephan/${PKG}@${VERSION}
@@ -13,4 +18,3 @@ If your platform is not listed, the package builds from source on install; see t
 
 ## Documentation
 For usage instructions, please refer to the [README](https://github.com/${GITHUB_REPOSITORY}/blob/master/packages/${PKG}/README.md).
-

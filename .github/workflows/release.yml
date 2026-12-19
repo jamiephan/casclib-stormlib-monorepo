@@ -139,8 +139,8 @@ jobs:
       - working-directory: ${{ matrix.path }}
         run: pnpm run build && npm publish --provenance --access public
       # release-please creates the release as a draft (release-please-config.json `draft`) and
-      # can't template titles/bodies. After npm publish succeeds: set the project title, prepend
-      # .github/release-notes-header.md to release-please's changelog, and make it public.
+      # can't template titles/bodies. After npm publish succeeds: set the project title, render
+      # release-please's changelog into .github/release-notes-template.md, and make it public.
       - name: Format and publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,7 +150,19 @@ jobs:
           TAG="$PKG/v$VERSION"
           BODY=$(gh release view "$TAG" --json body -q .body)
           if ! grep -q '^## Installation' <<<"$BODY"; then
-            { envsubst < .github/release-notes-header.md; echo "$BODY"; } > release-notes.md
+            export CHANGELOG="$BODY"
+            # Previous tag of this package, by version order (the checkout is shallow, no tags).
+            # Stable releases compare against the previous stable one (sort -V misorders -dev.N).
+            PREV=$(git ls-remote --tags --refs origin "refs/tags/$PKG/v*" | sed 's|.*refs/tags/||' \
+              | { if [[ "$TAG" == *-* ]]; then cat; else grep -vE -- '-[^/]*$'; fi; } \
+              | sort -V | grep -B1 -Fx "$TAG" | grep -vFx "$TAG" || true)
+            if [ -n "$PREV" ]; then
+              export COMPARE_URL="https://github.com/$GITHUB_REPOSITORY/compare/$PREV...$TAG"
+            else
+              export COMPARE_URL="https://github.com/$GITHUB_REPOSITORY/commits/$TAG"
+            fi
+            envsubst '${CHANGELOG} ${COMPARE_URL} ${PKG} ${VERSION} ${GITHUB_REPOSITORY}' \
+              < .github/release-notes-template.md > release-notes.md
             gh release edit "$TAG" --title "@jamiephan/$PKG v$VERSION" --notes-file release-notes.md
           fi
           gh release edit "$TAG" --draft=false
