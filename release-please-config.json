@@ -3,6 +3,8 @@
   "release-type": "node",
   "tag-separator": "/",
   "separate-pull-requests": true,
+  "draft": true,
+  "force-tag-creation": true,
   "packages": {
     "packages/casclib": { "component": "casclib" },
     "packages/stormlib": { "component": "stormlib" }

@@ -17,13 +17,12 @@ packages/
     lib/            # TypeScript wrapper API
     src/            # C++ N-API bindings
     binding.gyp     # node-gyp build configuration
+    thirdparty/CascLib/   # Git submodule - C++ library sources
   stormlib/         # Native addon for StormLib
     lib/            # TypeScript wrapper API
     src/            # C++ N-API bindings
     binding.gyp     # node-gyp build configuration
-thirdparty/
-  CascLib/          # Git submodule - C++ library sources
-  StormLib/         # Git submodule - C++ library sources
+    thirdparty/StormLib/  # Git submodule - C++ library sources
 scripts/
   generate-esm.js   # Creates ESM wrappers for dual-format exports
 ```
@@ -33,7 +32,7 @@ scripts/
 The build happens in **three stages**:
 
 1. **Native Compilation**: `node-gyp-build` compiles C++ → `.node` binaries
-   - Each `binding.gyp` includes BOTH wrapper code (`src/*.cpp`) AND third-party library sources (`../../thirdparty/*/src/*.cpp`)
+   - Each `binding.gyp` includes BOTH wrapper code (`src/*.cpp`) AND third-party library sources (`thirdparty/*/src/*.cpp`, inside the package)
    - Uses N-API for ABI stability across Node versions
 
 2. **TypeScript Compilation**: `tsc` → `dist/index.js` + `dist/bindings.js`
@@ -82,7 +81,7 @@ pnpm rebuild  # Full recompile
 
 **When to recompile**:
 - Changed C++ code in `src/` or `binding.gyp`
-- Updated git submodules in `thirdparty/`
+- Updated git submodules in `packages/*/thirdparty/`
 - Switched Node versions
 - **Don't recompile** for pure TypeScript changes
 

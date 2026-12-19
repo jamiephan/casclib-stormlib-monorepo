@@ -27,8 +27,9 @@ updates:
       dev-dependencies:
         dependency-type: development
 
-  # Upstream CascLib / StormLib submodules — bumps still need a manual
-  # binding.gyp source-list review, but CI will compile-check the PR
+  # Upstream CascLib / StormLib submodules (packages/<pkg>/thirdparty/) — the bump lands
+  # inside the package dir, so release-please counts it (feat → minor release).
+  # Bumps still need a manual binding.gyp source-list review; CI compile-checks the PR.
   - package-ecosystem: gitsubmodule
     directory: /
     schedule:

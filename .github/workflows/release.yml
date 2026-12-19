@@ -1,7 +1,7 @@
 name: Release
 
-# release-please opens a release PR per package; merging it tags + creates the GitHub
-# release, then this workflow builds all prebuilds and publishes to npm.
+# release-please opens a release PR per package; merging it tags + creates a draft GitHub
+# release, then this workflow builds all prebuilds, publishes to npm, and un-drafts the release.
 # Keep the filename `release.yml` — npm trusted publishing (OIDC) is bound to it.
 
 on:
@@ -26,7 +26,7 @@ jobs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       paths_released: ${{ steps.release.outputs.paths_released }}
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: release
 
   build:
@@ -34,6 +34,7 @@ jobs:
     if: needs.release-please.outputs.releases_created == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false # one flaky CDN test shouldn't cancel the other targets' builds
       matrix:
         path: ${{ fromJSON(needs.release-please.outputs.paths_released) }}
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15-intel, macos-15]
@@ -62,7 +63,7 @@ jobs:
     needs: [release-please, build]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # rewrite the GitHub release notes after publish
       id-token: write
     strategy:
       matrix:
@@ -92,5 +93,22 @@ jobs:
           for p in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
             ls prebuilds/$p/*.node
           done
+      # prepublishOnly (`pnpm rebuild`) builds dist/ and picks up the downloaded prebuilds.
       - working-directory: ${{ matrix.path }}
-        run: pnpm run build && npm publish --provenance --access public
+        run: npm publish --provenance --access public
+      # release-please creates the release as a draft (release-please-config.json `draft`) and
+      # can't template titles/bodies. After npm publish succeeds: set the project title, prepend
+      # .github/release-notes-header.md to release-please's changelog, and make it public.
+      - name: Format and publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG: ${{ steps.pkg.outputs.name }}
+        run: |
+          export VERSION=$(node -p "require('./${{ matrix.path }}/package.json').version")
+          TAG="$PKG/v$VERSION"
+          BODY=$(gh release view "$TAG" --json body -q .body)
+          if ! grep -q '^## Installation' <<<"$BODY"; then
+            { envsubst < .github/release-notes-header.md; echo "$BODY"; } > release-notes.md
+            gh release edit "$TAG" --title "@jamiephan/$PKG v$VERSION" --notes-file release-notes.md
+          fi
+          gh release edit "$TAG" --draft=false

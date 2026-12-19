@@ -64,6 +64,8 @@
     "prebuilds/",
     "src/",
     "binding.gyp",
+    "thirdparty/CascLib/src/",
+    "thirdparty/CascLib/LICENSE",
     "README.md"
   ]
 }

@@ -1,6 +1,6 @@
 [submodule "thirdparty/CascLib"]
-	path = thirdparty/CascLib
+	path = packages/casclib/thirdparty/CascLib
 	url = https://github.com/ladislav-zezula/CascLib
 [submodule "thirdparty/StormLib"]
-	path = thirdparty/StormLib
+	path = packages/stormlib/thirdparty/StormLib
 	url = https://github.com/ladislav-zezula/StormLib

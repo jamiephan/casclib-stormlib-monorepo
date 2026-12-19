@@ -16,8 +16,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pick packages to test from the changed files (dorny/paths-filter): `packages/<pkg>/**`
+  # selects that package (incl. its thirdparty/ submodule); shared root build inputs select
+  # both; anything else (docs, release config) selects nothing. Manual dispatch tests both.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists PR files via the API
+    outputs:
+      packages: ${{ github.event_name == 'workflow_dispatch' && '["casclib","stormlib"]' || steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          filters: |
+            casclib:
+              - 'packages/casclib/**'
+              - &shared
+                - 'package.json'
+                - 'pnpm-lock.yaml'
+                - 'pnpm-workspace.yaml'
+                - '.npmrc'
+                - '.gitmodules'
+                - 'tsconfig.json'
+                - 'scripts/**'
+                - '.github/workflows/pr-test.yml'
+            stormlib:
+              - 'packages/stormlib/**'
+              - *shared
+
   test:
     name: Test ${{ matrix.package }} on ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.packages != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -30,7 +64,7 @@ jobs:
           - windows-11-arm     # win32 arm64
           - macos-15-intel     # darwin x64
           - macos-15           # darwin arm64
-        package: [casclib, stormlib]
+        package: ${{ fromJSON(needs.changes.outputs.packages) }}
 
     steps:
       - name: Checkout code

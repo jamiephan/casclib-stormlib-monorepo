@@ -64,6 +64,8 @@
     "prebuilds/",
     "src/",
     "binding.gyp",
+    "thirdparty/StormLib/src/",
+    "thirdparty/StormLib/LICENSE",
     "README.md"
   ]
 }
