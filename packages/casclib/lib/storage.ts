@@ -10,6 +10,7 @@ import {
 } from './bindings';
 import { invoke, invokeAsync } from './errors';
 import { File } from './file';
+import { safeDestination } from './paths';
 
 /**
  * Options for opening a CASC storage
@@ -426,16 +427,3 @@ function matcher(pattern: FilePattern): (name: string) => boolean {
   return name => re.test(name);
 }
 
-/**
- * Map a storage file name to a destination path inside outputDir, or null
- * if the name would escape it. Storage names come from CASC metadata and are
- * untrusted: reject `..` segments and drive letters, then verify the resolved
- * path stays under the output root (zip-slip guard).
- */
-function safeDestination(outputDir: string, fileName: string): string | null {
-  const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
-  if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
-  const destination = nodePath.resolve(outputDir, ...parts);
-  const root = nodePath.resolve(outputDir) + nodePath.sep;
-  return destination.startsWith(root) ? destination : null;
-}

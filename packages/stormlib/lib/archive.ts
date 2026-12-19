@@ -7,6 +7,7 @@ import {
 } from './bindings';
 import { invoke, invokeAsync } from './errors';
 import { File } from './file';
+import { safeDestination } from './paths';
 import { MPQ_FILE_COMPRESS, MPQ_FILE_REPLACEEXISTING, MPQ_COMPRESSION_ZLIB } from './constants';
 
 /**
@@ -175,7 +176,7 @@ export class Archive {
     return new Archive(binding);
   }
 
-  /** Create a new, empty MPQ archive (overwrites an existing file). */
+  /** Create a new, empty MPQ archive. Fails with ERROR_ALREADY_EXISTS if the path exists. */
   static create(archivePath: string, options?: ArchiveCreateOptions): Archive {
     const binding = new MPQArchiveBinding();
     invoke(() => binding.SFileCreateArchive(archivePath, options?.maxFileCount ?? 1000, options?.flags ?? 0));
@@ -586,16 +587,3 @@ function matcher(pattern: FilePattern): (name: string) => boolean {
   return name => re.test(name);
 }
 
-/**
- * Map an archive file name to a destination path inside outputDir, or null
- * if the name would escape it. Archive names come from MPQ metadata and are
- * untrusted: reject `..` segments and drive letters, then verify the
- * resolved path stays under the output root (zip-slip guard).
- */
-function safeDestination(outputDir: string, fileName: string): string | null {
-  const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
-  if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
-  const destination = path.resolve(outputDir, ...parts);
-  const root = path.resolve(outputDir) + path.sep;
-  return destination.startsWith(root) ? destination : null;
-}

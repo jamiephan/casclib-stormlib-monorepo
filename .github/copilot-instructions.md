@@ -78,6 +78,7 @@ pnpm run rebuild  # Full recompile
 **Documentation updates**:
 - Always check if README.md needs updates when adding/changing public APIs
 - Update package README ([packages/casclib/README.md](packages/casclib/README.md), [packages/stormlib/README.md](packages/stormlib/README.md)) with new methods, examples, or changed behavior
+- CLI changes (`packages/*/lib/cli.ts`): update the package README "Command Line" section, and keep both CLIs aligned (see the CLI section in CLAUDE.md)
 - Update TypeScript JSDoc comments in `lib/index.ts` for API documentation
 - Consider updating root README.md for major feature additions
 

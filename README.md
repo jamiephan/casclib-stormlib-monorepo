@@ -19,8 +19,24 @@ Both packages include CLIs that can be run as a `npx` command.
 
 ```bash
 npx @jamiephan/casclib --help
+npx @jamiephan/casclib list hero --online --mask "*.xml" --long
+npx @jamiephan/casclib extract "/path/to/HeroesData" --mask "*.txt" --output ./out
+
 npx @jamiephan/stormlib --help
+npx @jamiephan/stormlib info ./war3map.w3x
+npx @jamiephan/stormlib extract ./war3map.w3x --output ./war3map
+npx @jamiephan/stormlib add ./data.mpq ./mod --prefix Scripts
 ```
+
+| CLI | Commands |
+| --- | --- |
+| `casclib` | `info`, `list`, `cat`, `extract` for local storage, or online storage from Blizzard's CDN with `--online` |
+| `stormlib` | `info`, `list`, `cat`, `extract`, `verify`, `create`, `add`, `remove` |
+
+Both CLIs work the same way: `-m/--mask` and `-x/--exclude` select files (default
+`*`, all files), `--json`/`--json-lines` give machine-readable output, `-f/--force`
+allows overwriting, and `-v/--verbose` lists processed files and shows full error
+details. Exit status is 0 on success, 1 on failure and 2 for invalid usage.
 
 See the [CASC CLI reference](packages/casclib/README.md#command-line) and
 [MPQ CLI reference](packages/stormlib/README.md#command-line) for options and examples.

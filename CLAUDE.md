@@ -88,6 +88,18 @@ Adding a new native method requires four edits in lockstep:
 3. `lib/storage.ts` / `lib/archive.ts` / `lib/file.ts` — wrap in friendly method via `invoke()`.
 4. `test/*.test.ts` — integration test.
 
+## CLI (`lib/cli.ts`, commander)
+
+The two `cli.ts` files deliberately share their core (errors, `Output`, `--mask`/`--exclude` selection, `extractEntries`); change both together. User docs live in each package README's "Command Line" section.
+
+- Exit codes: 0 ok, 1 runtime failure (including partial batch failures, signalled by `ExitStatus`), 2 usage. Commander's own usage errors exit 1, so `main()` maps every non-zero `CommanderError` to 2. Our own usage errors go through `usageError()`.
+- Errors print as `<cli>: <subject>: <reason>`. `reason()` maps `codeName`/fs `code` to short text, and `-v` shows the full native message. Subjects are archive names, which are untrusted, so they always go through `escapeControlChars`.
+- `--mask` defaults to the `ALL_FILES` sentinel array, and the first `-m` replaces it. Use `masked(options)` (an identity check) to tell whether a mask was given. `extract a.txt` must not enumerate unless `-m` is explicit.
+- casclib online options (`--region us`, `--cdn http://us.patch.battle.net:1119`, `--cache` = `$CASCLIB_CACHE_DIR` or `<tmp>/casclib`) have commander defaults. Detect explicit ones with `getOptionValueSource`, not `!== undefined`.
+- Bulk extract uses `lib/paths.ts` `safeDestination` (the zip-slip guard shared with `extractFiles`; internal, not exported from `index.ts`).
+- StormLib quirks the CLI works around: v1/v2 hash tables don't treat `/` as `\` (`resolveName` retries), `SFileCreateArchive` refuses an existing path (`create --force` removes it first), `SFileAddListFile`/CascLib silently ignore a missing listfile (pre-checked with `fs.accessSync`), and V1/V2 hash tables are fixed-size (`add` grows them with `setMaxFileCount`).
+- Tests: stormlib `test/cli.test.ts` spawns `dist/cli.js` against real temp archives. casclib's mocks `Storage`, and its `files()` mock must apply the mask the way the native search does.
+
 ## C++ binding conventions
 
 - `NAPI_DISABLE_CPP_EXCEPTIONS` is set. Library failures must be thrown via `ThrowCascError(env, msg)` / `ThrowStormError(env, msg)` (defined in `src/errors.cpp` — appends the error suffix and sets `code`/`codeName` props); plain `Napi::TypeError` for argument validation. Do not use C++ `throw`.
