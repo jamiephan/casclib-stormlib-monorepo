@@ -21,9 +21,11 @@ pnpm install
 pnpm run rebuild   # node-gyp compile + tsc
 ```
 
-Toolchain: pnpm 10 (version pinned via root `packageManager` field), Node ≥26 (latest LTS; CI/release use Node 26). Windows needs VS build tools; Linux needs `build-essential`, `zlib1g-dev`, `libbz2-dev`; macOS needs Xcode CLT (`xcode-select --install`) — system zlib/bzip2 are linked for stormlib.
+Toolchain: pnpm 12 (exact version pinned via root `packageManager` field, and recorded in the lockfile's `packageManagerDependencies`), Node ≥26 (latest LTS; CI/release use Node 26). Windows needs VS build tools; Linux needs `build-essential`, `zlib1g-dev`, `libbz2-dev`; macOS needs Xcode CLT (`xcode-select --install`) — system zlib/bzip2 are linked for stormlib.
 
-`.npmrc` sets `node-linker=hoisted` — pnpm flattens all deps into the root `node_modules` (npm/yarn style). No per-package `node_modules` directories. Don't switch to isolated linker without a reason; native addon resolution and `node -p "require('node-addon-api').include"` already work under hoisted layout.
+`pnpm-workspace.yaml` sets `nodeLinker: hoisted` — pnpm flattens all deps into the root `node_modules` (npm/yarn style). No per-package `node_modules` directories (only Vitest's `.vite` cache). Don't switch to isolated linker without a reason; native addon resolution and `node -p "require('node-addon-api').include"` already work under hoisted layout. pnpm ≥11 reads only auth/registry settings from `.npmrc`, so every pnpm setting goes in `pnpm-workspace.yaml` (pnpm 12 fails on unrecognized keys there); there is no `.npmrc`.
+
+pnpm 12 defaults `minimumReleaseAge` to 1 day: install/resolution rejects any lockfile entry published less than 24 h ago (`ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`). That is a deliberate supply-chain guard. Don't disable it or add excludes; re-resolve only the flagged packages to the newest allowed version (`pnpm update <pkg…> --lockfile-only -r --depth Infinity`) or wait for the window to pass.
 
 ## Common commands
 
@@ -134,9 +136,15 @@ stormlib tests use local MPQ fixtures under `packages/stormlib/test/files/`. `te
 
 `.github/workflows/build-test.yml` (reusable, `workflow_call`) is the single definition of the 8-target matrix (6 OS/arch runner combos + linux musl x64/arm64 in a `docker://node:26-alpine` step, not a job `container:`, because the runner has no arm64 musl Node for JS actions) and of the build: `prebuildify && build && typecheck && <test-script>` — the same native build path that gets published. Inputs: `packages` (JSON array of package dir names), `test-script`, `upload-prebuilds` (artifacts `prebuilds-<pkg>-<job-index>`). Both `pr-test.yml` and `release.yml` call it.
 
-`.github/workflows/pr-test.yml` (workflow name "Test") calls `build-test.yml` with `test:coverage` on every PR, push to `master`, and manual dispatch. A `changes` job (`dorny/paths-filter`) picks the packages from the diff: `packages/<pkg>/**` → that package; shared build inputs (root `package.json`, lockfile, workspace/npmrc/tsconfig, `.gitmodules`, `pr-test.yml`, `build-test.yml`) → both; anything else (docs, release config) → nothing. Manual dispatch tests both. Add new shared root build files to the `&shared` list there. PR runs cancel superseded runs via `concurrency`. pnpm version comes from the root `packageManager` field (pnpm/action-setup reads it); pnpm store is cached via setup-node.
+`.github/workflows/pr-test.yml` (workflow name "Test") calls `build-test.yml` with `test:coverage` on every PR, push to `master`, and manual dispatch. A `changes` job (`dorny/paths-filter`) picks the packages from the diff: `packages/<pkg>/**` → that package; shared build inputs (root `package.json`, lockfile, `pnpm-workspace.yaml`/`tsconfig.json`, `.gitmodules`, `pr-test.yml`, `build-test.yml`) → both; anything else (docs, release config) → nothing. Manual dispatch tests both. Add new shared root build files to the `&shared` list there. PR runs cancel superseded runs via `concurrency`. pnpm version comes from the root `packageManager` field (pnpm/action-setup reads it); pnpm store is cached via setup-node.
 
 `.github/dependabot.yml` keeps GitHub Actions (weekly, grouped), npm deps (monthly), and the upstream submodules (monthly) updated, with Conventional Commit prefixes (`ci`, `fix(deps)`/`chore(deps-dev)`, `feat(deps)`) so release-please classifies them.
+
+Supply-chain pins (keep them pinned when editing workflows):
+- Every third-party action is pinned to a full commit SHA with a `# vX.Y.Z` comment (`uses: actions/checkout@<sha> # v7.0.1`). Dependabot's github-actions updates bump the SHA and the comment together. Never go back to a moving tag like `@v7`.
+- The musl build image is pinned by multi-arch index digest: `docker://node:<ver>-alpine<ver>@sha256:…`. Dependabot does not update `docker://` refs. Bump the tag and digest by hand, taking the digest from Docker Hub (`hub.docker.com/v2/repositories/library/node/tags/<tag>` → `digest`).
+- `release.yml` installs an exact npm (`npm install -g npm@X.Y.Z`; trusted publishing needs ≥ 11.5.1), never `npm@latest`. Bump it by hand.
+- pnpm comes from the exact `packageManager` version, which both `pnpm/action-setup` and the musl step (`npm install -g $PNPM_SPEC`) use.
 
 ## Files worth knowing
 

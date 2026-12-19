@@ -27,8 +27,8 @@ jobs:
     outputs:
       packages: ${{ github.event_name == 'workflow_dispatch' && '["casclib","stormlib"]' || steps.filter.outputs.changes }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: github.event_name != 'workflow_dispatch'
         with:
@@ -39,7 +39,6 @@ jobs:
                 - 'package.json'
                 - 'pnpm-lock.yaml'
                 - 'pnpm-workspace.yaml'
-                - '.npmrc'
                 - '.gitmodules'
                 - 'tsconfig.json'
                 - '.github/workflows/pr-test.yml'

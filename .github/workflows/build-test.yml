@@ -53,7 +53,7 @@ jobs:
       # its output. typecheck because Vitest strips types without checking them.
       STEPS: pnpm run prebuildify && pnpm run build && pnpm typecheck && pnpm run ${{ inputs.test-script }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Only this package's upstream submodule, shallow (CascLib alone is ~95 MB).
       - run: git submodule update --init --depth 1 ${{ env.PKG_DIR }}/thirdparty
@@ -62,9 +62,9 @@ jobs:
       # setup-node so `cache: pnpm` can resolve the store; its version comes from the root
       # `packageManager` field.
       - if: matrix.libc == 'glibc'
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - if: matrix.libc == 'glibc'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
@@ -85,7 +85,9 @@ jobs:
         id: pm
         run: echo "spec=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
       - if: matrix.libc == 'musl'
-        uses: docker://node:26-alpine
+        # Pinned by digest (multi-arch index) so the published musl prebuilds come from a
+        # fixed image. Dependabot does not update docker:// refs: bump tag + digest by hand.
+        uses: docker://node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
         env:
           PNPM_SPEC: ${{ steps.pm.outputs.spec }}
           PKG_DIR: ${{ env.PKG_DIR }}
@@ -100,7 +102,7 @@ jobs:
             cd $PKG_DIR && eval $STEPS"
 
       - if: inputs.upload-prebuilds
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: prebuilds-${{ matrix.package }}-${{ strategy.job-index }}
           path: ${{ env.PKG_DIR }}/prebuilds
