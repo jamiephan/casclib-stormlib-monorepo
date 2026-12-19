@@ -1,9 +1,10 @@
-import { describe, it, test, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import {
   Archive,
   StormError,
-  withArchive,
   SFileInfoClass,
+  MPQArchive,
+  FileInfo,
   MPQ_COMPRESSION_BZIP2,
   MPQ_FILE_COMPRESS,
   MPQ_OPEN_READ_ONLY,
@@ -44,6 +45,11 @@ const buildArchive = (testName: string, files: Record<string, string>): string =
   return archivePath;
 };
 
+// An Archive over an in-memory stand-in for the native binding: only the
+// methods a test needs are provided, so the wrapper logic runs offline.
+const fakeArchive = (binding: Partial<MPQArchive>): Archive =>
+  new Archive(binding as MPQArchive);
+
 beforeAll(() => {
   fs.rmSync(BASE_DIR, { recursive: true, force: true });
   ensureDir(BASE_DIR);
@@ -53,14 +59,14 @@ afterAll(() => {
   fs.rmSync(BASE_DIR, { recursive: true, force: true });
 });
 
-describe("Archive.addBuffer()", () => {
+describe("Archive.writeFile() with a Buffer", () => {
   it("round-trips binary data without a temp file on disk", () => {
     const testDir = getTestDir("add-buffer");
     ensureDir(testDir);
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
       const data = Buffer.from([0x00, 0x01, 0xfe, 0xff, 0x42, 0x00, 0x99]);
-      expect(archive.addBuffer("data/blob.bin", data)).toBe(true);
+      expect(archive.writeFile("data/blob.bin", data)).toBe(true);
       expect(archive.hasFile("data/blob.bin")).toBe(true);
       expect(archive.readFile("data/blob.bin").equals(data)).toBe(true);
     } finally {
@@ -75,7 +81,7 @@ describe("Archive.addBuffer()", () => {
     const data = Buffer.from("persisted content", "utf-8");
 
     const writer = Archive.create(archivePath);
-    writer.addBuffer("file.txt", data);
+    writer.writeFile("file.txt", data);
     writer.close();
 
     const reader = Archive.open(archivePath);
@@ -91,9 +97,9 @@ describe("Archive.addBuffer()", () => {
     ensureDir(testDir);
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
-      archive.addBuffer("file.txt", Buffer.from("first"));
-      archive.addBuffer("file.txt", Buffer.from("second"));
-      expect(archive.readFileAsString("file.txt")).toBe("second");
+      archive.writeFile("file.txt", Buffer.from("first"));
+      archive.writeFile("file.txt", Buffer.from("second"));
+      expect(archive.readFile("file.txt", "utf-8")).toBe("second");
     } finally {
       archive.close();
     }
@@ -105,7 +111,7 @@ describe("Archive.addBuffer()", () => {
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
       const data = Buffer.from("bzip2-compressed content ".repeat(50), "utf-8");
-      archive.addBuffer("bz2.txt", data, {
+      archive.writeFile("bz2.txt", data, {
         flags: MPQ_FILE_COMPRESS,
         compression: MPQ_COMPRESSION_BZIP2
       });
@@ -116,15 +122,15 @@ describe("Archive.addBuffer()", () => {
   });
 });
 
-describe("Archive.addString()", () => {
+describe("Archive.writeFile() with a string", () => {
   it("round-trips a utf-8 string", () => {
     const testDir = getTestDir("add-string");
     ensureDir(testDir);
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
       const text = "Hello, MPQ! Ünïcödé ✓";
-      expect(archive.addString("hello.txt", text)).toBe(true);
-      expect(archive.readFileAsString("hello.txt")).toBe(text);
+      expect(archive.writeFile("hello.txt", text)).toBe(true);
+      expect(archive.readFile("hello.txt", "utf-8")).toBe(text);
     } finally {
       archive.close();
     }
@@ -136,39 +142,39 @@ describe("Archive.addString()", () => {
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
       const text = "utf16 content";
-      archive.addString("utf16.txt", text, { encoding: "utf16le" });
-      expect(archive.readFileAsString("utf16.txt", "utf16le")).toBe(text);
+      archive.writeFile("utf16.txt", text, { encoding: "utf16le" });
+      expect(archive.readFile("utf16.txt", "utf16le")).toBe(text);
     } finally {
       archive.close();
     }
   });
 });
 
-describe("Archive.readFileAsStringAsync()", () => {
-  it("readFileAsStringAsync matches the sync variant", async () => {
+describe("Archive.readFileAsync() with an encoding", () => {
+  it("readFileAsync(name, 'utf-8') matches the sync variant", async () => {
     const archivePath = buildArchive("read-string-async", { "data.txt": "async string" });
     const archive = Archive.open(archivePath);
     try {
-      await expect(archive.readFileAsStringAsync("data.txt")).resolves.toBe(
-        archive.readFileAsString("data.txt")
+      await expect(archive.readFileAsync("data.txt", "utf-8")).resolves.toBe(
+        archive.readFile("data.txt", "utf-8")
       );
     } finally {
       archive.close();
     }
   });
 
-  it("readFileAsStringAsync rejects with StormError for missing files", async () => {
+  it("readFileAsync rejects with StormError for missing files", async () => {
     const archivePath = buildArchive("read-string-async-missing", { "a.txt": "x" });
     const archive = Archive.open(archivePath);
     try {
-      await expect(archive.readFileAsStringAsync("missing.txt")).rejects.toThrow(StormError);
+      await expect(archive.readFileAsync("missing.txt", "utf-8")).rejects.toThrow(StormError);
     } finally {
       archive.close();
     }
   });
 });
 
-describe("Archive.findFilesMatching()", () => {
+describe("Archive.listFiles(RegExp)", () => {
   it("returns only entries whose name matches the regex", () => {
     const archivePath = buildArchive("find-matching", {
       "a.txt": "A",
@@ -179,10 +185,12 @@ describe("Archive.findFilesMatching()", () => {
     const archive = Archive.open(archivePath);
     try {
       const pattern = /\.txt$/i;
-      const matches = archive.findFilesMatching(pattern);
+      const matches = archive.listFiles(pattern);
       expect(matches.length).toBe(3);
       expect(matches.every(f => pattern.test(f.name))).toBe(true);
-      expect(archive.findFilesMatching(/^nothing-matches$/)).toEqual([]);
+      expect(archive.listFiles(/^nothing-matches$/)).toEqual([]);
+      expect([...archive.files(pattern)].map(f => f.name).sort())
+        .toEqual(matches.map(f => f.name).sort());
     } finally {
       archive.close();
     }
@@ -190,13 +198,13 @@ describe("Archive.findFilesMatching()", () => {
 
   it("returns an empty array when the archive has no files at all", () => {
     // Unlike a no-match regex on a populated archive, an empty archive makes
-    // findFiles('*') itself return null, exercising findFilesMatching's own
-    // `|| []` fallback rather than just Array.prototype.filter on [].
+    // SFileFindFirstFile('*') itself return null, exercising files()' own
+    // `?? []` fallback rather than just a predicate that never matches.
     const testDir = getTestDir("find-matching-empty");
     ensureDir(testDir);
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
-      expect(archive.findFilesMatching(/anything/)).toEqual([]);
+      expect(archive.listFiles(/anything/)).toEqual([]);
     } finally {
       archive.close();
     }
@@ -289,8 +297,8 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
     const outDir = path.join(testDir, "out");
     const archive = Archive.create(path.join(testDir, "test.mpq"), { maxFileCount: 100 });
     try {
-      expect(archive.addString("..\\evil.txt", "escape attempt")).toBe(true);
-      expect(archive.addString("safe.txt", "fine")).toBe(true);
+      expect(archive.writeFile("..\\evil.txt", "escape attempt")).toBe(true);
+      expect(archive.writeFile("safe.txt", "fine")).toBe(true);
       const { extracted, failed } = archive.extractFiles(outDir, "*.txt");
       expect(failed).toContain("..\\evil.txt");
       expect(extracted).toContain("safe.txt");
@@ -307,8 +315,8 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
     const outDir = path.join(testDir, "out");
     const archive = Archive.create(path.join(testDir, "test.mpq"), { maxFileCount: 100 });
     try {
-      expect(archive.addString("..\\evil.txt", "escape attempt")).toBe(true);
-      expect(archive.addString("safe.txt", "fine")).toBe(true);
+      expect(archive.writeFile("..\\evil.txt", "escape attempt")).toBe(true);
+      expect(archive.writeFile("safe.txt", "fine")).toBe(true);
       const { extracted, failed } = await archive.extractFilesAsync(outDir, "*.txt");
       expect(failed).toContain("..\\evil.txt");
       expect(extracted).toContain("safe.txt");
@@ -320,18 +328,15 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
   });
 
   it("extractFiles() reports a file as failed when extraction throws", () => {
-    const archive = new Archive();
-    vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
-    vi.spyOn(archive, "extractFile").mockImplementation(() => {
-      throw new StormError("extraction failed");
+    const archive = fakeArchive({
+      SFileFindFirstFile: () => [{ name: "broken.txt" } as FileInfo],
+      SFileExtractFile: () => {
+        throw new StormError("extraction failed");
+      }
     });
-    try {
-      const { extracted, failed } = archive.extractFiles(getTestDir("extract-files-throw"));
-      expect(extracted).toEqual([]);
-      expect(failed).toEqual(["broken.txt"]);
-    } finally {
-      vi.restoreAllMocks();
-    }
+    const { extracted, failed } = archive.extractFiles(getTestDir("extract-files-throw"));
+    expect(extracted).toEqual([]);
+    expect(failed).toEqual(["broken.txt"]);
   });
 
   // Drive-relative Windows paths (e.g. "D:evil.txt") pass the `..`/drive-letter
@@ -341,37 +346,32 @@ describe("Archive.extractFiles() / extractFilesAsync()", () => {
   (process.platform === "win32" ? it : it.skip)(
     "extractFiles() rejects a Windows drive-relative path that escapes the output root",
     () => {
-      const archive = new Archive();
-      vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "D:evil.txt" } as any]);
-      const extractSpy = vi.spyOn(archive, "extractFile").mockReturnValue(true);
-      try {
-        const { extracted, failed } = archive.extractFiles(getTestDir("extract-drive-escape"));
-        expect(failed).toEqual(["D:evil.txt"]);
-        expect(extracted).toEqual([]);
-        expect(extractSpy).not.toHaveBeenCalled();
-      } finally {
-        vi.restoreAllMocks();
-      }
+      const extractSpy = vi.fn(() => true);
+      const archive = fakeArchive({
+        SFileFindFirstFile: () => [{ name: "D:evil.txt" } as FileInfo],
+        SFileExtractFile: extractSpy
+      });
+      const { extracted, failed } = archive.extractFiles(getTestDir("extract-drive-escape"));
+      expect(failed).toEqual(["D:evil.txt"]);
+      expect(extracted).toEqual([]);
+      expect(extractSpy).not.toHaveBeenCalled();
     }
   );
 
   it("extractFilesAsync() reports a file as failed when extraction throws", async () => {
-    const archive = new Archive();
-    vi.spyOn(archive, "findFiles").mockReturnValue([{ name: "broken.txt" } as any]);
-    vi.spyOn(archive, "extractFileAsync").mockImplementation(async () => {
-      throw new StormError("extraction failed");
+    const archive = fakeArchive({
+      SFileFindFirstFile: () => [{ name: "broken.txt" } as FileInfo],
+      extractFileAsync: async () => {
+        throw new StormError("extraction failed");
+      }
     });
-    try {
-      const { extracted, failed } = await archive.extractFilesAsync(getTestDir("extract-files-throw-async"));
-      expect(extracted).toEqual([]);
-      expect(failed).toEqual(["broken.txt"]);
-    } finally {
-      vi.restoreAllMocks();
-    }
+    const { extracted, failed } = await archive.extractFilesAsync(getTestDir("extract-files-throw-async"));
+    expect(extracted).toEqual([]);
+    expect(failed).toEqual(["broken.txt"]);
   });
 });
 
-describe("Archive.getFileCount()", () => {
+describe("Archive.getStats() file counts", () => {
   it("counts files matching a mask", () => {
     const archivePath = buildArchive("file-count", {
       "a.txt": "A",
@@ -380,9 +380,10 @@ describe("Archive.getFileCount()", () => {
     });
     const archive = Archive.open(archivePath);
     try {
-      expect(archive.getFileCount("*.txt")).toBe(2);
-      expect(archive.getFileCount("*.xml")).toBe(1);
-      expect(archive.getFileCount()).toBeGreaterThanOrEqual(3);
+      expect(archive.getStats("*.txt").fileCount).toBe(2);
+      expect(archive.getStats("*.xml").fileCount).toBe(1);
+      expect(archive.getStats(/\.xml$/).fileCount).toBe(1);
+      expect(archive.getStats().fileCount).toBeGreaterThanOrEqual(3);
     } finally {
       archive.close();
     }
@@ -392,20 +393,23 @@ describe("Archive.getFileCount()", () => {
     const archivePath = buildArchive("file-count-zero", { "a.txt": "A" });
     const archive = Archive.open(archivePath);
     try {
-      expect(archive.getFileCount("*.nomatch")).toBe(0);
+      expect(archive.getStats("*.nomatch")).toEqual({
+        fileCount: 0, totalSize: 0, compressedSize: 0, compressionRatio: 0
+      });
     } finally {
       archive.close();
     }
   });
 });
 
-describe("Archive size helpers on empty results", () => {
-  it("getTotalCompressedSize is positive for non-empty archives", () => {
+describe("Archive.getStats() sizes", () => {
+  it("compressedSize and compressionRatio are positive for non-empty archives", () => {
     const archivePath = buildArchive("comp-size", { "a.txt": "Some content here" });
     const archive = Archive.open(archivePath);
     try {
-      expect(archive.getTotalCompressedSize()).toBeGreaterThan(0);
-      expect(archive.getCompressionRatio()).toBeGreaterThan(0);
+      const stats = archive.getStats();
+      expect(stats.compressedSize).toBeGreaterThan(0);
+      expect(stats.compressionRatio).toBeGreaterThan(0);
     } finally {
       archive.close();
     }
@@ -535,7 +539,7 @@ describe("File.setLocale()", () => {
   });
 });
 
-describe("Archive.addBuffer() failure handling", () => {
+describe("Archive.writeFile() failure handling", () => {
   it("closes the created file and rethrows when the write fails", () => {
     const testDir = getTestDir("add-buffer-failure");
     ensureDir(testDir);
@@ -550,7 +554,7 @@ describe("Archive.addBuffer() failure handling", () => {
       };
       vi.spyOn(archive, "createFile").mockReturnValue(fakeFile as any);
 
-      expect(() => archive.addBuffer("f.bin", Buffer.from("x"))).toThrow("write failed");
+      expect(() => archive.writeFile("f.bin", Buffer.from("x"))).toThrow("write failed");
       expect(fakeFile.close).toHaveBeenCalled();
       expect(fakeFile.finish).not.toHaveBeenCalled();
     } finally {
@@ -560,10 +564,20 @@ describe("Archive.addBuffer() failure handling", () => {
   });
 });
 
-describe("Archive.canOpenFile() on a closed archive", () => {
-  it("returns false instead of throwing", () => {
-    const archive = new Archive();
-    expect(archive.canOpenFile("anything.txt")).toBe(false);
+describe("A closed Archive", () => {
+  it("hasFile() throws instead of returning false", () => {
+    const testDir = getTestDir("closed-hasfile");
+    ensureDir(testDir);
+    const archive = Archive.create(path.join(testDir, "test.mpq"));
+    archive.close();
+    // Guard errors are StormErrors like library failures.
+    expect(() => archive.hasFile("anything.txt")).toThrow(/Archive is not open/);
+    try {
+      archive.hasFile("anything.txt");
+    } catch (err) {
+      expect(err).toBeInstanceOf(StormError);
+      expect((err as StormError).codeName).toBe("ERROR_INVALID_HANDLE");
+    }
   });
 });
 
@@ -600,9 +614,9 @@ describe("Archive.addWave()", () => {
 
     const archive = Archive.create(path.join(testDir, "test.mpq"));
     try {
-      expect(archive.addWave(wavPath, "high.wav", undefined, 0)).toBe(true);
-      expect(archive.addWave(wavPath, "medium.wav", undefined, 1)).toBe(true);
-      expect(archive.addWave(wavPath, "low.wav", undefined, 2)).toBe(true);
+      expect(archive.addWave(wavPath, "high.wav", { quality: 0 })).toBe(true);
+      expect(archive.addWave(wavPath, "medium.wav", { quality: 1 })).toBe(true);
+      expect(archive.addWave(wavPath, "low.wav", { flags: 0, quality: 2 })).toBe(true);
       // ADPCM compression is lossy, but the decompressed size must match
       expect(archive.readFile("medium.wav").length).toBe(wav.length);
       // Quality 0 is lossless
@@ -637,7 +651,7 @@ describe("Archive.openPatchArchive() / isPatchedArchive()", () => {
     const base = Archive.open(basePath, { flags: MPQ_OPEN_READ_ONLY });
     try {
       expect(base.isPatchedArchive()).toBe(false);
-      expect(base.openPatchArchive(patchPath, "")).toBe(true);
+      expect(base.openPatchArchive(patchPath, { prefix: "" })).toBe(true);
       expect(base.isPatchedArchive()).toBe(true);
     } finally {
       base.close();
@@ -645,27 +659,146 @@ describe("Archive.openPatchArchive() / isPatchedArchive()", () => {
   });
 });
 
-describe("withArchive", () => {
-  it("returns the callback value and closes the archive", () => {
-    const archivePath = buildArchive("with-archive", { "a.txt": "A" });
-    let captured: Archive | undefined;
-    const text = withArchive((a: Archive) => {
-      captured = a;
-      a.open(archivePath);
-      return a.readFileAsString("a.txt");
-    });
-    expect(text).toBe("A");
-    expect(captured!.isOpen).toBe(false);
+describe("Archive lifetime", () => {
+  it("isOpen is true after every factory and false after close()", async () => {
+    const archivePath = buildArchive("lifetime-isopen", { "a.txt": "A" });
+    // Opened one at a time: Windows refuses a second write handle to the same file.
+    const factories: (() => Archive | Promise<Archive>)[] = [
+      () => Archive.create(path.join(getTestDir("lifetime-isopen"), "new.mpq")),
+      () => Archive.open(archivePath),
+      () => Archive.openAsync(archivePath)
+    ];
+    for (const factory of factories) {
+      const archive = await factory();
+      expect(archive.isOpen).toBe(true);
+      archive.close();
+      expect(archive.isOpen).toBe(false);
+    }
   });
 
-  it("closes the archive when the callback throws", () => {
-    const archivePath = buildArchive("with-archive-throw", { "a.txt": "A" });
+  it("a second close() returns false", () => {
+    const archivePath = buildArchive("lifetime-double-close", { "a.txt": "A" });
+    const archive = Archive.open(archivePath);
+    expect(archive.close()).toBe(true);
+    expect(archive.close()).toBe(false);
+    expect(archive.isOpen).toBe(false);
+  });
+
+  it("try/finally closes the archive when the body throws", () => {
+    const archivePath = buildArchive("lifetime-finally", { "a.txt": "A" });
     const sentinel = new Error("boom");
-    expect(() =>
-      withArchive((a: Archive) => {
-        a.open(archivePath);
+    let archive: Archive | undefined;
+    expect(() => {
+      archive = Archive.open(archivePath);
+      try {
         throw sentinel;
-      })
-    ).toThrow(sentinel);
+      } finally {
+        archive.close();
+      }
+    }).toThrow(sentinel);
+    expect(archive!.isOpen).toBe(false);
+  });
+
+  it("Symbol.dispose closes the archive", () => {
+    const archivePath = buildArchive("lifetime-dispose", { "a.txt": "A" });
+    const archive = Archive.open(archivePath);
+    archive[Symbol.dispose]();
+    expect(archive.isOpen).toBe(false);
+  });
+});
+
+describe("Archive.readFile() encoding forms", () => {
+  it("accepts an encoding string or an options object", () => {
+    const archivePath = buildArchive("readfile-encoding", { "a.txt": "héllo" });
+    const archive = Archive.open(archivePath);
+    try {
+      const bytes = archive.readFile("a.txt");
+      expect(Buffer.isBuffer(bytes)).toBe(true);
+      expect(bytes.toString("utf-8")).toBe("héllo");
+      expect(archive.readFile("a.txt", "utf-8")).toBe("héllo");
+      expect(archive.readFile("a.txt", { encoding: "utf-8" })).toBe("héllo");
+      expect(archive.readFile("a.txt", { flags: 0, encoding: "latin1" })).toBe(bytes.toString("latin1"));
+      const viaFlagsOnly = archive.readFile("a.txt", { flags: 0 });
+      expect(Buffer.isBuffer(viaFlagsOnly)).toBe(true);
+      expect(viaFlagsOnly.equals(bytes)).toBe(true);
+    } finally {
+      archive.close();
+    }
+  });
+
+  it("readFileAsync accepts an options object", async () => {
+    const archivePath = buildArchive("readfile-encoding-async", { "a.txt": "async text" });
+    const archive = Archive.open(archivePath);
+    try {
+      await expect(archive.readFileAsync("a.txt", { encoding: "utf-8" })).resolves.toBe("async text");
+      const bytes = await archive.readFileAsync("a.txt");
+      expect(Buffer.isBuffer(bytes)).toBe(true);
+    } finally {
+      archive.close();
+    }
+  });
+
+  it("JSON.parse(readFile(name, 'utf-8')) reads JSON content", () => {
+    const archivePath = buildArchive("readfile-json", { "data.json": JSON.stringify({ a: 1 }) });
+    const archive = Archive.open(archivePath);
+    try {
+      expect(JSON.parse(archive.readFile("data.json", "utf-8"))).toEqual({ a: 1 });
+    } finally {
+      archive.close();
+    }
+  });
+});
+
+describe("Archive.listFiles() / files() with a global RegExp", () => {
+  it("gives stable results when the same /g regex is reused", () => {
+    const archivePath = buildArchive("regex-global", {
+      "a.txt": "A",
+      "b.txt": "B",
+      "c.txt": "C",
+      "d.xml": "D"
+    });
+    const archive = Archive.open(archivePath);
+    try {
+      const pattern = /\.txt$/g;
+      const first = archive.listFiles(pattern).map(f => f.name).sort();
+      const second = archive.listFiles(pattern).map(f => f.name).sort();
+      expect(first).toEqual(["a.txt", "b.txt", "c.txt"]);
+      expect(second).toEqual(first);
+      expect([...archive.files(pattern)].length).toBe(3);
+      expect(archive.getStats(pattern).fileCount).toBe(3);
+    } finally {
+      archive.close();
+    }
+  });
+});
+
+describe("Archive.getStats() on a known archive", () => {
+  it("sums fileSize/compSize of the matching entries", () => {
+    const testDir = getTestDir("stats-known");
+    ensureDir(testDir);
+    const archive = Archive.create(path.join(testDir, "test.mpq"));
+    try {
+      const big = "compress me ".repeat(500); // 6000 bytes, compressible
+      archive.writeFile("big.txt", big);
+      archive.writeFile("raw.bin", Buffer.alloc(100, 7), { flags: 0 }); // stored uncompressed
+      const txt = archive.getStats("*.txt");
+      expect(txt.fileCount).toBe(1);
+      expect(txt.totalSize).toBe(6000);
+      expect(txt.compressedSize).toBeGreaterThan(0);
+      expect(txt.compressedSize).toBeLessThan(6000);
+      expect(txt.compressionRatio).toBeCloseTo(txt.compressedSize / 6000);
+
+      expect(archive.getStats("*.bin")).toEqual({
+        fileCount: 1, totalSize: 100, compressedSize: 100, compressionRatio: 1
+      });
+
+      const entries = archive.listFiles();
+      const all = archive.getStats();
+      expect(all.fileCount).toBe(entries.length);
+      expect(all.totalSize).toBe(entries.reduce((n, f) => n + f.fileSize, 0));
+      expect(all.compressedSize).toBe(entries.reduce((n, f) => n + f.compSize, 0));
+    } finally {
+      archive.close();
+    }
   });
 });

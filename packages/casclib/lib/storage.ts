@@ -4,11 +4,11 @@ import {
   CascStorageBinding,
   CascFindData,
   CascStorageInfo,
+  CascStorageInfoClass,
   CascOpenStorageExOptions,
   CascStorage
 } from './bindings';
 import { invoke, invokeAsync } from './errors';
-import { kDispose } from './dispose';
 import { File } from './file';
 
 /**
@@ -38,281 +38,199 @@ export interface FileOpenOptions {
 }
 
 /**
- * CascLib Storage wrapper class
- * Provides methods to interact with CASC storage archives.
+ * Options for {@link Storage.readFile}. Like `fs.readFileSync`, passing an
+ * `encoding` (or the encoding string itself) returns a string instead of a Buffer.
+ */
+export interface ReadFileOptions extends FileOpenOptions {
+  encoding?: BufferEncoding;
+}
+
+/** Which files to enumerate: a CASC wildcard mask (`"*.txt"`) or a RegExp tested against `fileName`. */
+export type FilePattern = string | RegExp;
+
+/** Result of {@link Storage.extractFiles}. */
+export interface ExtractResult {
+  /** Storage names written to disk */
+  extracted: string[];
+  /** Storage names that were unsafe or failed to read/write */
+  failed: string[];
+}
+
+/**
+ * An open CASC storage.
  *
- * Prefer the static factories, which return an already-opened storage:
+ * Obtain one from a static factory; a Storage is open from the moment it
+ * exists until `close()` (or the end of a `using` block):
  * ```typescript
- * const storage = Storage.open('C:/Games/Heroes of the Storm');
- * const online  = await Storage.openOnlineAsync('/tmp/casc-cache*hero');
+ * using storage = Storage.open('C:/Games/Heroes of the Storm');
+ * using online = await Storage.openOnlineAsync('/tmp/casc-cache*hero');
  * ```
  */
 export class Storage {
-  private storage: CascStorage;
-  private opened = false;
+  private readonly binding: CascStorage;
+  private closed = false;
 
-  constructor() {
-    this.storage = new CascStorageBinding();
+  /**
+   * Wrap an already-open low-level binding. Use the static factories
+   * instead unless you are supplying your own `CascStorage` implementation
+   * (e.g. the in-memory fake in this package's tests).
+   */
+  constructor(binding: CascStorage) {
+    this.binding = binding;
   }
 
   // ---------------------------------------------------------------------------
-  // Static factories
+  // Opening
   // ---------------------------------------------------------------------------
 
   /**
-   * Open a local CASC storage and return the opened Storage.
-   * @param path - Path to the CASC storage directory
-   * @param options - Optional opening options
+   * Open a local CASC storage.
+   * @param path - Path to the game install / CASC storage directory
    */
   static open(path: string, options?: StorageOpenOptions): Storage {
-    const storage = new Storage();
-    storage.open(path, options);
-    return storage;
+    const binding = new CascStorageBinding();
+    invoke(() => binding.CascOpenStorage(path, options?.flags ?? 0));
+    return new Storage(binding);
   }
 
-  /**
-   * Open a local CASC storage on a worker thread (does not block the event loop).
-   * @param path - Path to the CASC storage directory
-   * @param options - Optional opening options
-   */
+  /** Open a local CASC storage on a worker thread (does not block the event loop). */
   static async openAsync(path: string, options?: StorageOpenOptions): Promise<Storage> {
-    const storage = new Storage();
-    await storage.openAsync(path, options);
-    return storage;
+    const binding = new CascStorageBinding();
+    await invokeAsync(() => binding.openAsync(path, options?.flags ?? 0));
+    return new Storage(binding);
   }
 
   /**
-   * Open an online CASC storage and return the opened Storage.
-   * @param connection - Connection string, see {@link Storage.openOnline}
-   * @param options - Optional opening options
+   * Open an online CASC storage. Prefer {@link Storage.openOnlineAsync}:
+   * opening downloads manifests/indexes from Blizzard's CDN and can block
+   * for minutes.
+   *
+   * @param connection - `local_cache_folder[*cdn_server_url]*code_name[*region]`
+   *   - `local_cache_folder`: cache directory for downloaded data (reusable), e.g. `C:/Temp/CASC/Cache`, `/tmp/casc/cache`
+   *   - `cdn_server_url`: optional CDN server, e.g. `http://us.patch.battle.net:1119`
+   *   - `code_name`: TACT product code, e.g. `hero`, `wow` (see https://wowdev.wiki/TACT)
+   *   - `region`: optional region, e.g. `us`, `eu`, `kr`, `tw`, `cn`
+   * @example
+   * ```typescript
+   * Storage.openOnline('/tmp/casc/cache*hero');
+   * Storage.openOnline('/tmp/casc/cache*hero*us');
+   * Storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
+   * ```
    */
   static openOnline(connection: string, options?: StorageOpenOptions): Storage {
-    const storage = new Storage();
-    storage.openOnline(connection, options);
-    return storage;
+    const binding = new CascStorageBinding();
+    invoke(() => binding.CascOpenOnlineStorage(connection, options?.flags ?? 0));
+    return new Storage(binding);
   }
 
   /**
    * Open an online CASC storage on a worker thread.
-   *
-   * Strongly preferred over the sync variant: opening an online storage
-   * downloads manifests/indexes from Blizzard's CDN and can block for minutes.
-   * @param connection - Connection string, see {@link Storage.openOnline}
-   * @param options - Optional opening options
-   */
-  static async openOnlineAsync(connection: string, options?: StorageOpenOptions): Promise<Storage> {
-    const storage = new Storage();
-    await storage.openOnlineAsync(connection, options);
-    return storage;
-  }
-
-  /**
-   * Open a CASC storage with extended parameters and return the opened Storage.
-   * @param params - Path or parameter string
-   * @param options - Extended opening options
-   */
-  static openEx(params: string, options?: CascOpenStorageExOptions): Storage {
-    const storage = new Storage();
-    storage.openEx(params, options);
-    return storage;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Open / close
-  // ---------------------------------------------------------------------------
-
-  /** Whether the storage is currently open. */
-  get isOpen(): boolean {
-    return this.opened;
-  }
-
-  /**
-   * Open a CASC storage at the specified path
-   * @param path - Path to the CASC storage directory
-   * @param options - Optional opening options
-   */
-  open(path: string, options?: StorageOpenOptions): void {
-    invoke(() => this.storage.CascOpenStorage(path, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Open a CASC storage on a worker thread (does not block the event loop).
-   * @param path - Path to the CASC storage directory
-   * @param options - Optional opening options
-   */
-  async openAsync(path: string, options?: StorageOpenOptions): Promise<void> {
-    await invokeAsync(this.storage.openAsync(path, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Open an online CASC storage
-   * @param connection - Connection string in the format: `local_cache_folder[*cdn_server_url]*code_name[*region]`
-   *   - `local_cache_folder`: Local cache directory for downloaded game data (reusable)
-   *     - Windows: `C:/Temp/CASC/Cache`
-   *     - Linux: `/tmp/casc/cache`
-   *   - `cdn_server_url`: Optional CDN server URL (e.g., "http://us.patch.battle.net:1119")
-   *   - `code_name`: TACT product code (e.g., "hero" for Heroes of the Storm, "wow" for World of Warcraft)
-   *     See https://wowdev.wiki/TACT for available product codes
-   *   - `region`: Optional server region (e.g., "us", "eu", "kr", "tw", "cn")
-   * @param options - Optional opening options
-   * @example
-   * ```typescript
-   * // Windows - Basic usage with minimal parameters
-   * storage.openOnline('C:/Temp/CASC/Cache*hero');
-   *
-   * // Linux - Basic usage
-   * storage.openOnline('/tmp/casc/cache*hero');
-   *
-   * // With CDN server specified
-   * storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero');
-   *
-   * // With region specified
-   * storage.openOnline('/tmp/casc/cache*hero*us');
-   *
-   * // Full format with all parameters
-   * storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
-   * ```
-   */
-  openOnline(connection: string, options?: StorageOpenOptions): void {
-    invoke(() => this.storage.CascOpenOnlineStorage(connection, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Open an online CASC storage on a worker thread (does not block the event loop).
    * See {@link Storage.openOnline} for the connection string format.
    */
-  async openOnlineAsync(connection: string, options?: StorageOpenOptions): Promise<void> {
-    await invokeAsync(this.storage.openOnlineAsync(connection, options?.flags || 0));
-    this.opened = true;
+  static async openOnlineAsync(connection: string, options?: StorageOpenOptions): Promise<Storage> {
+    const binding = new CascStorageBinding();
+    await invokeAsync(() => binding.openOnlineAsync(connection, options?.flags ?? 0));
+    return new Storage(binding);
   }
 
   /**
-   * Open a CASC storage with extended parameters (CascOpenStorageEx)
+   * Open a CASC storage with extended parameters (`CascOpenStorageEx`).
    * @param params - Path or parameter string
-   * @param options - Extended opening options
    */
-  openEx(params: string, options?: CascOpenStorageExOptions): void {
-    invoke(() => this.storage.CascOpenStorageEx(params, options));
-    this.opened = true;
+  static openEx(params: string, options?: CascOpenStorageExOptions): Storage {
+    const binding = new CascStorageBinding();
+    invoke(() => binding.CascOpenStorageEx(params, options));
+    return new Storage(binding);
+  }
+
+  /** False once `close()` has succeeded. */
+  get isOpen(): boolean {
+    return !this.closed;
   }
 
   /**
-   * Close the CASC storage
+   * Close the storage. Files opened from it stay readable until they are
+   * closed themselves (CascLib reference-counts the storage).
+   * Throws if an async operation on this storage is still pending.
+   * @returns false if it was already closed
    */
   close(): boolean {
-    this.opened = false;
-    return this.storage.CascCloseStorage();
+    const wasOpen = invoke(() => this.binding.CascCloseStorage());
+    this.closed = true;
+    return wasOpen;
+  }
+
+  [Symbol.dispose](): void {
+    this.close();
   }
 
   // ---------------------------------------------------------------------------
   // File access
   // ---------------------------------------------------------------------------
 
-  /**
-   * Open a file from the storage
-   * @param filename - Name of the file to open
-   * @param options - Optional opening options
-   * @returns A File object
-   */
+  /** Open a file for streaming reads. Close it when done. */
   openFile(filename: string, options?: FileOpenOptions): File {
-    const file = invoke(() => this.storage.CascOpenFile(filename, options?.flags || 0));
+    const file = invoke(() => this.binding.CascOpenFile(filename, options?.flags ?? 0));
     return new File(file);
   }
 
   /**
-   * Get information about a file
-   * @param filename - Name of the file
-   * @returns File information or null if file doesn't exist
+   * Name and size of a file, or null if it does not exist.
    */
   getFileInfo(filename: string): FileInfo | null {
-    return invoke(() => this.storage.CascGetFileInfo(filename));
+    return invoke(() => this.binding.CascGetFileInfo(filename));
   }
 
-  /**
-   * Check if a file exists in the storage
-   * @param filename - Name of the file
-   * @returns true if file exists, false otherwise
-   */
-  fileExists(filename: string): boolean {
-    return invoke(() => this.storage.fileExists(filename));
-  }
-
-  /**
-   * Alias for fileExists — symmetry with stormlib's Archive.hasFile()
-   */
+  /** Whether the storage contains a file with this name. */
   hasFile(filename: string): boolean {
-    return this.fileExists(filename);
+    return invoke(() => this.binding.fileExists(filename));
   }
 
   /**
-   * Read a file from storage and return it as a Buffer.
-   * Opens and closes the file internally.
+   * Read a whole file. Returns a Buffer, or a string when an encoding is given
+   * (same convention as `fs.readFileSync`).
+   * @example
+   * ```typescript
+   * const bytes = storage.readFile('mods/core.stormmod/base.stormdata/GameData.xml');
+   * const text  = storage.readFile('buildid.txt', 'utf-8');
+   * const json  = JSON.parse(storage.readFile('config.json', 'utf-8'));
+   * ```
    */
-  readFile(filename: string, options?: FileOpenOptions): Buffer {
-    const file = this.openFile(filename, options);
-    try {
-      return file.readAll();
-    } finally {
-      file.close();
-    }
+  readFile(filename: string, options?: FileOpenOptions & { encoding?: undefined }): Buffer;
+  readFile(filename: string, options: BufferEncoding | (ReadFileOptions & { encoding: BufferEncoding })): string;
+  readFile(filename: string, options?: BufferEncoding | ReadFileOptions): Buffer | string;
+  readFile(filename: string, options?: BufferEncoding | ReadFileOptions): Buffer | string {
+    const opts = normalizeReadOptions(options);
+    using file = this.openFile(filename, opts);
+    return decode(file.readAll(), opts.encoding);
   }
 
   /**
-   * Read a file from storage on a worker thread (does not block the event loop).
-   * Opens and closes the file internally.
+   * Read a whole file on a worker thread (does not block the event loop —
+   * for online storages the read can include CDN downloads).
+   * Same return convention as {@link Storage.readFile}.
    */
-  async readFileAsync(filename: string, options?: FileOpenOptions): Promise<Buffer> {
-    const file = this.openFile(filename, options);
-    try {
-      return await file.readAllAsync();
-    } finally {
-      file.close();
-    }
+  readFileAsync(filename: string, options?: FileOpenOptions & { encoding?: undefined }): Promise<Buffer>;
+  readFileAsync(filename: string, options: BufferEncoding | (ReadFileOptions & { encoding: BufferEncoding })): Promise<string>;
+  readFileAsync(filename: string, options?: BufferEncoding | ReadFileOptions): Promise<Buffer | string>;
+  async readFileAsync(filename: string, options?: BufferEncoding | ReadFileOptions): Promise<Buffer | string> {
+    const opts = normalizeReadOptions(options);
+    using file = this.openFile(filename, opts);
+    return decode(await file.readAllAsync(), opts.encoding);
   }
 
   /**
-   * Read a file from storage as a string.
-   * @param encoding Buffer encoding (default 'utf-8').
-   */
-  readFileAsString(filename: string, encoding: BufferEncoding = 'utf-8'): string {
-    return this.readFile(filename).toString(encoding);
-  }
-
-  /**
-   * Read a file from storage and parse as JSON.
-   */
-  readFileAsJson<T = unknown>(filename: string): T {
-    return JSON.parse(this.readFileAsString(filename, 'utf-8')) as T;
-  }
-
-  /**
-   * Read a file from storage as a string on a worker thread
-   * (does not block the event loop).
-   * @param encoding Buffer encoding (default 'utf-8').
-   */
-  async readFileAsStringAsync(filename: string, encoding: BufferEncoding = 'utf-8'): Promise<string> {
-    return (await this.readFileAsync(filename)).toString(encoding);
-  }
-
-  /**
-   * Get the size of a file in storage without reading its contents.
+   * Size of a file in bytes, without reading it.
    * Throws CascError if the file does not exist.
    */
   getFileSize(filename: string): number {
-    const file = this.openFile(filename);
-    try {
-      return file.getSize64();
-    } finally {
-      file.close();
-    }
+    using file = this.openFile(filename);
+    return file.getSize();
   }
 
   /**
-   * Extract a file from storage to a path on disk.
-   * Returns the number of bytes written.
+   * Write one file to disk.
+   * @returns The number of bytes written
    */
   extractFile(filename: string, destination: string): number {
     const buf = this.readFile(filename);
@@ -320,10 +238,7 @@ export class Storage {
     return buf.length;
   }
 
-  /**
-   * Extract a file from storage to a path on disk without blocking the
-   * event loop. Returns the number of bytes written.
-   */
+  /** Like {@link Storage.extractFile}, without blocking the event loop. */
   async extractFileAsync(filename: string, destination: string): Promise<number> {
     const buf = await this.readFileAsync(filename);
     await fs.promises.writeFile(destination, buf);
@@ -334,36 +249,25 @@ export class Storage {
   // Storage info
   // ---------------------------------------------------------------------------
 
-  /**
-   * Get storage information
-   * @param infoClass - The type of information to retrieve
-   * @returns Storage information object
-   */
-  getStorageInfo(infoClass: number): CascStorageInfo {
-    return invoke(() => this.storage.CascGetStorageInfo(infoClass));
+  /** Raw `CascGetStorageInfo` for an info class. */
+  getStorageInfo(infoClass: CascStorageInfoClass): CascStorageInfo {
+    return invoke(() => this.binding.CascGetStorageInfo(infoClass));
   }
 
-  /**
-   * Get the total file count from the storage info.
-   * Convenience wrapper over getStorageInfo(CascStorageTotalFileCount).
-   */
+  /** Total number of files in the storage. */
   getTotalFileCount(): number {
-    const info = this.getStorageInfo(1 /* CascStorageTotalFileCount */);
-    return info.fileCount ?? 0;
+    return this.getStorageInfo(CascStorageInfoClass.TotalFileCount).fileCount ?? 0;
   }
 
   /**
-   * Get the product code name and build number of the storage.
-   * Convenience wrapper over getStorageInfo(CascStorageProduct).
-   *
+   * Product code name and build number.
    * @example
    * ```typescript
-   * const { codeName, buildNumber } = storage.getProductInfo();
-   * // { codeName: 'hero', buildNumber: 93571 }
+   * storage.getProductInfo(); // { codeName: 'hero', buildNumber: 93571 }
    * ```
    */
   getProductInfo(): { codeName: string; buildNumber: number } {
-    const info = this.getStorageInfo(4 /* CascStorageProduct */);
+    const info = this.getStorageInfo(CascStorageInfoClass.Product);
     return { codeName: info.codeName ?? '', buildNumber: info.buildNumber ?? 0 };
   }
 
@@ -372,288 +276,162 @@ export class Storage {
   // ---------------------------------------------------------------------------
 
   /**
-   * Find the first file matching the mask
-   * @param mask - File mask (e.g., "*.txt")
-   * @param listFile - Optional list file path
-   * @returns Find data or null if no files found
-   */
-  findFirstFile(mask?: string, listFile?: string): CascFindData | null {
-    return invoke(() => this.storage.CascFindFirstFile(mask, listFile));
-  }
-
-  /**
-   * Find the next file in the search
-   * @returns Find data or null if no more files
-   */
-  findNextFile(): CascFindData | null {
-    return invoke(() => this.storage.CascFindNextFile());
-  }
-
-  /**
-   * Close the current find operation
-   * @returns true if closed successfully
-   */
-  findClose(): boolean {
-    return this.storage.CascFindClose();
-  }
-
-  /**
-   * Lazily iterate files matching a mask. The underlying find handle is
-   * closed automatically, including on early `break`.
+   * Lazily iterate files. A string pattern is a CASC wildcard mask filtered
+   * natively; a RegExp is tested against each `fileName`. Every iteration
+   * owns its own native find handle, so iterations can nest or interleave;
+   * the handle is released on exhaustion, `break`, or throw.
    *
    * @example
    * ```typescript
-   * for (const entry of storage.files('*.txt')) {
-   *   console.log(entry.fileName, entry.fileSize);
-   * }
+   * for (const entry of storage.files('*.txt')) console.log(entry.fileName, entry.fileSize);
+   * for (const entry of storage.files(/\.stormmap$/i)) { ... }
    * ```
    */
-  *files(mask: string = '*', listFile?: string): IterableIterator<CascFindData> {
-    let entry = this.findFirstFile(mask, listFile);
-    if (!entry) return;
+  *files(pattern: FilePattern = '*', listFile?: string): IterableIterator<CascFindData> {
+    const match = matcher(pattern);
+    const find = invoke(() => this.binding.findFiles(typeof pattern === 'string' ? pattern : '*', listFile));
     try {
-      do {
-        yield entry;
-      } while ((entry = this.findNextFile()));
+      let entry: CascFindData | null;
+      while ((entry = invoke(() => find.next()))) {
+        if (match(entry.fileName)) yield entry;
+      }
     } finally {
-      this.findClose();
+      find.close();
     }
   }
 
-  /**
-   * Iterating a Storage yields every file in it (mask "*").
-   */
+  /** Iterating a Storage yields every file in it. */
   [Symbol.iterator](): IterableIterator<CascFindData> {
     return this.files();
   }
 
-  /**
-   * Find all files matching a mask, returning an array.
-   * Wraps the stateful findFirstFile/findNextFile/findClose loop.
-   */
-  findAllFiles(mask: string = '*', listFile?: string): CascFindData[] {
-    return [...this.files(mask, listFile)];
+  /** Every file matching a pattern, as an array. See {@link Storage.files}. */
+  listFiles(pattern: FilePattern = '*', listFile?: string): CascFindData[] {
+    return [...this.files(pattern, listFile)];
   }
 
   /**
-   * Get all file names matching a mask.
-   */
-  getFileNames(mask: string = '*'): string[] {
-    return this.findAllFiles(mask).map(f => f.fileName);
-  }
-
-  /**
-   * Invoke a callback for each file matching a mask.
-   * Iteration stops if the callback returns false.
-   */
-  forEachFile(mask: string, callback: (entry: CascFindData) => boolean | void): void {
-    for (const entry of this.files(mask)) {
-      if (callback(entry) === false) return;
-    }
-  }
-
-  /**
-   * Find all files whose name matches a regular expression.
-   * Enumerates the whole storage and filters client-side — replaces the
-   * manual findFirstFile/findNextFile loop. For simple wildcard patterns,
-   * prefer findAllFiles(mask), which filters natively.
-   *
-   * @example
-   * ```typescript
-   * const maps = storage.findFilesMatching(/\.stormmap$/i);
-   * console.log(`Found ${maps.length} files`);
-   * ```
-   */
-  findFilesMatching(pattern: RegExp, listFile?: string): CascFindData[] {
-    return this.findAllFiles('*', listFile).filter(f => pattern.test(f.fileName));
-  }
-
-  /**
-   * Extract every file matching a CASC mask (string) or regular expression
-   * to a directory, preserving the storage's directory structure.
-   * Files that cannot be extracted (e.g. encrypted without keys) are
+   * Extract every file matching a pattern into a directory, preserving
+   * the storage's directory structure. Names that would escape `outputDir`
+   * and files that cannot be read (e.g. encrypted without keys) are
    * skipped and reported in `failed`.
-   *
-   * @param outputDir - Output directory (subdirectories are created as needed)
-   * @param pattern - CASC mask like `"*.txt"` or a RegExp tested against fileName (default: all files)
-   * @returns The file names that were extracted and the ones that failed
    *
    * @example
    * ```typescript
    * const { extracted, failed } = storage.extractFiles('./out', /\.xml$/i);
-   * console.log(`Extracted ${extracted.length} files (${failed.length} failed)`);
    * ```
    */
-  extractFiles(outputDir: string, pattern: string | RegExp = '*'): { extracted: string[]; failed: string[] } {
-    const entries = typeof pattern === 'string'
-      ? this.findAllFiles(pattern)
-      : this.findFilesMatching(pattern);
-    const extracted: string[] = [];
-    const failed: string[] = [];
-    for (const entry of entries) {
-      const destination = Storage.safeDestination(outputDir, entry.fileName);
-      if (!destination) {
-        failed.push(entry.fileName);
-        continue;
-      }
+  extractFiles(outputDir: string, pattern: FilePattern = '*'): ExtractResult {
+    const { jobs, result } = this.planExtraction(outputDir, pattern);
+    for (const { fileName, destination } of jobs) {
       try {
         fs.mkdirSync(nodePath.dirname(destination), { recursive: true });
-        this.extractFile(entry.fileName, destination);
-        extracted.push(entry.fileName);
+        this.extractFile(fileName, destination);
+        result.extracted.push(fileName);
       } catch {
-        failed.push(entry.fileName);
+        result.failed.push(fileName);
       }
     }
-    return { extracted, failed };
+    return result;
   }
 
   /**
-   * Like extractFiles, but reads and writes on worker threads without
-   * blocking the event loop. Files are extracted sequentially — a storage
-   * handle must not run concurrent operations.
+   * Like {@link Storage.extractFiles}, reading and writing off the event
+   * loop. Files are extracted one at a time.
    */
-  async extractFilesAsync(outputDir: string, pattern: string | RegExp = '*'): Promise<{ extracted: string[]; failed: string[] }> {
-    const entries = typeof pattern === 'string'
-      ? this.findAllFiles(pattern)
-      : this.findFilesMatching(pattern);
-    const extracted: string[] = [];
-    const failed: string[] = [];
-    for (const entry of entries) {
-      const destination = Storage.safeDestination(outputDir, entry.fileName);
-      if (!destination) {
-        failed.push(entry.fileName);
-        continue;
-      }
+  async extractFilesAsync(outputDir: string, pattern: FilePattern = '*'): Promise<ExtractResult> {
+    const { jobs, result } = this.planExtraction(outputDir, pattern);
+    for (const { fileName, destination } of jobs) {
       try {
         await fs.promises.mkdir(nodePath.dirname(destination), { recursive: true });
-        await this.extractFileAsync(entry.fileName, destination);
-        extracted.push(entry.fileName);
+        await this.extractFileAsync(fileName, destination);
+        result.extracted.push(fileName);
       } catch {
-        failed.push(entry.fileName);
+        result.failed.push(fileName);
       }
     }
-    return { extracted, failed };
+    return result;
   }
 
   /**
-   * Map a storage file name to a destination path inside outputDir,
-   * or null if the name would escape it. Storage names come from CASC
-   * metadata and are untrusted: reject `..` segments and drive letters,
-   * then verify the resolved path stays under the output root (zip-slip
-   * guard).
+   * Enumerate the matching entries and map each to a safe destination.
+   * Names that would escape outputDir are reported as failed up front.
    */
-  private static safeDestination(outputDir: string, fileName: string): string | null {
-    const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
-    if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
-    const destination = nodePath.resolve(outputDir, ...parts);
-    const root = nodePath.resolve(outputDir) + nodePath.sep;
-    if (!destination.startsWith(root)) return null;
-    return destination;
+  private planExtraction(outputDir: string, pattern: FilePattern): {
+    jobs: { fileName: string; destination: string }[];
+    result: ExtractResult;
+  } {
+    const jobs: { fileName: string; destination: string }[] = [];
+    const result: ExtractResult = { extracted: [], failed: [] };
+    for (const { fileName } of this.files(pattern)) {
+      const destination = safeDestination(outputDir, fileName);
+      if (destination) jobs.push({ fileName, destination });
+      else result.failed.push(fileName);
+    }
+    return { jobs, result };
   }
 
   // ---------------------------------------------------------------------------
   // Encryption keys
   // ---------------------------------------------------------------------------
 
-  /**
-   * Add an encryption key to the storage
-   * @param keyName - Name/ID of the key
-   * @param key - Key data as Buffer
-   * @returns true if added successfully
-   */
+  /** Add a TACT encryption key. */
   addEncryptionKey(keyName: number, key: Buffer): boolean {
-    return invoke(() => this.storage.CascAddEncryptionKey(keyName, key));
+    return invoke(() => this.binding.CascAddEncryptionKey(keyName, key));
   }
 
-  /**
-   * Add an encryption key from a string
-   * @param keyName - Name/ID of the key
-   * @param keyStr - Key as string
-   * @returns true if added successfully
-   */
+  /** Add a TACT encryption key given as a hex string. */
   addStringEncryptionKey(keyName: number, keyStr: string): boolean {
-    return invoke(() => this.storage.CascAddStringEncryptionKey(keyName, keyStr));
+    return invoke(() => this.binding.CascAddStringEncryptionKey(keyName, keyStr));
   }
 
-  /**
-   * Import encryption keys from a string
-   * @param keyList - String containing key list
-   * @returns true if imported successfully
-   */
+  /** Import keys from a key-list string (one `name key` pair per line). */
   importKeysFromString(keyList: string): boolean {
-    return invoke(() => this.storage.CascImportKeysFromString(keyList));
+    return invoke(() => this.binding.CascImportKeysFromString(keyList));
   }
 
-  /**
-   * Import encryption keys from a file
-   * @param filePath - Path to the key file
-   * @returns true if imported successfully
-   */
+  /** Import keys from a key-list file. */
   importKeysFromFile(filePath: string): boolean {
-    return invoke(() => this.storage.CascImportKeysFromFile(filePath));
+    return invoke(() => this.binding.CascImportKeysFromFile(filePath));
   }
 
-  /**
-   * Find an encryption key by name
-   * @param keyName - Name/ID of the key
-   * @returns Key data or null if not found
-   */
+  /** Key data for a key name, or null if unknown. */
   findEncryptionKey(keyName: number): Buffer | null {
-    return invoke(() => this.storage.CascFindEncryptionKey(keyName));
+    return invoke(() => this.binding.CascFindEncryptionKey(keyName));
   }
 
-  /**
-   * Get the name of an encryption key that was not found
-   * @returns Key name or null
-   */
+  /** The key name the last failed read needed, or null. */
   getNotFoundEncryptionKey(): number | null {
-    return invoke(() => this.storage.CascGetNotFoundEncryptionKey());
-  }
-
-  /**
-   * Symbol.dispose support for `using` blocks (TS 5.2+).
-   */
-  [kDispose](): void {
-    this.close();
+    return invoke(() => this.binding.CascGetNotFoundEncryptionKey());
   }
 }
 
-/**
- * Open a storage, run a callback, and guarantee close() — even on throw.
- * Mirrors the pattern of `using` blocks for environments without TC39 disposal.
- *
- * @example
- *   const buildId = withStorage(
- *     s => { s.openOnline('/tmp/cache*hero'); return s.readFileAsString('buildid.txt'); }
- *   );
- */
-export function withStorage<T>(
-  fn: (storage: Storage) => T
-): T {
-  const storage = new Storage();
-  try {
-    return fn(storage);
-  } finally {
-    try { storage.close(); } catch { /* already closed */ }
-  }
+function normalizeReadOptions(options: BufferEncoding | ReadFileOptions | undefined): ReadFileOptions {
+  return typeof options === 'string' ? { encoding: options } : options ?? {};
+}
+
+function decode(data: Buffer, encoding: BufferEncoding | undefined): Buffer | string {
+  return encoding ? data.toString(encoding) : data;
+}
+
+/** Name predicate for a pattern; string masks are already filtered natively. */
+function matcher(pattern: FilePattern): (name: string) => boolean {
+  if (typeof pattern === 'string') return () => true;
+  // Drop g/y so test() has no lastIndex state between names.
+  const re = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+  return name => re.test(name);
 }
 
 /**
- * Async variant of {@link withStorage} — awaits the callback before closing.
- *
- * @example
- *   const buildId = await withStorageAsync(async s => {
- *     await s.openOnlineAsync('/tmp/cache*hero');
- *     return s.readFileAsString('buildid.txt');
- *   });
+ * Map a storage file name to a destination path inside outputDir, or null
+ * if the name would escape it. Storage names come from CASC metadata and are
+ * untrusted: reject `..` segments and drive letters, then verify the resolved
+ * path stays under the output root (zip-slip guard).
  */
-export async function withStorageAsync<T>(
-  fn: (storage: Storage) => Promise<T>
-): Promise<T> {
-  const storage = new Storage();
-  try {
-    return await fn(storage);
-  } finally {
-    try { storage.close(); } catch { /* already closed */ }
-  }
+function safeDestination(outputDir: string, fileName: string): string | null {
+  const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
+  if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
+  const destination = nodePath.resolve(outputDir, ...parts);
+  const root = nodePath.resolve(outputDir) + nodePath.sep;
+  return destination.startsWith(root) ? destination : null;
 }

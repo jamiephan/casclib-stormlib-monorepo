@@ -1,52 +1,53 @@
 #include "file.h"
 #include "errors.h"
+#include "native_handle.h"
 #include <vector>
 
 Napi::FunctionReference CascFile::constructor;
 
+// Reads the whole file into `buffer`. Shared by the sync readFileAll() and the
+// async worker so both paths behave identically. Returns false on a read error
+// (GetCascError() holds the code).
+static bool ReadWholeFile(HANDLE hFile, std::vector<uint8_t>& buffer) {
+  DWORD fileSize = CascGetFileSize(hFile, nullptr);
+  buffer.clear();
+  if (fileSize == CASC_INVALID_SIZE) {
+    return false;
+  }
+  if (fileSize == 0) {
+    return true;
+  }
+  buffer.resize(fileSize);
+  DWORD bytesRead = 0;
+  if (!CascReadFile(hFile, buffer.data(), fileSize, &bytesRead)) {
+    return false;
+  }
+  buffer.resize(bytesRead);
+  return true;
+}
+
 // Reads the remaining file contents on a worker thread. CASC reads can
 // trigger CDN downloads for online storages, so this must not block the
-// event loop. The receiver keeps the JS File object (and thus the native
-// handle) alive while the worker runs.
-class CascReadAllWorker : public Napi::AsyncWorker {
+// event loop.
+class CascReadAllWorker : public PromiseWorker {
 public:
   CascReadAllWorker(Napi::Env env, Napi::Object receiver, CascFile* file)
-    : Napi::AsyncWorker(env, "casclib:readAllAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
-      file(file), bytesRead(0), errorCode(0) {}
+    : PromiseWorker(env, "casclib:readAllAsync", receiver, file->pendingOps),
+      hFile(file->hFile) {}
 
   void Execute() override {
-    DWORD fileSize = CascGetFileSize(file->hFile, nullptr);
-    if (fileSize == 0) {
-      return;
-    }
-    buffer.resize(fileSize);
-    if (!CascReadFile(file->hFile, buffer.data(), fileSize, &bytesRead)) {
-      errorCode = GetCascError();
-      SetError("Failed to read file");
+    if (!ReadWholeFile(hFile, buffer)) {
+      Fail("Failed to read file");
     }
   }
 
-  void OnOK() override {
-    deferred.Resolve(Napi::Buffer<uint8_t>::Copy(Env(), buffer.data(), bytesRead));
+  Napi::Value Result() override {
+    return Napi::Buffer<uint8_t>::Copy(Env(), buffer.data(), buffer.size());
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (CascError=" + std::to_string(errorCode) +
-                          " " + CascErrorName(errorCode) + ")";
-    deferred.Reject(MakeCascError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
-  CascFile* file;
+  HANDLE hFile;
   std::vector<uint8_t> buffer;
-  DWORD bytesRead;
-  DWORD errorCode;
 };
 
 Napi::Object CascFile::Init(Napi::Env env, Napi::Object exports) {
@@ -98,11 +99,7 @@ CascFile::~CascFile() {
 Napi::Value CascFile::Read(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   DWORD bytesToRead = 4096; // Default buffer size
   if (info.Length() > 0 && info[0].IsNumber()) {
@@ -123,52 +120,29 @@ Napi::Value CascFile::Read(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::ReadAll(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
-  DWORD fileSize = CascGetFileSize(hFile, nullptr);
-  
-  if (fileSize == 0) {
-    return Napi::Buffer<uint8_t>::New(env, 0);
-  }
-
-  std::vector<uint8_t> buffer(fileSize);
-  DWORD bytesRead = 0;
-
-  if (!CascReadFile(hFile, buffer.data(), fileSize, &bytesRead)) {
+  std::vector<uint8_t> buffer;
+  if (!ReadWholeFile(hFile, buffer)) {
     ThrowCascError(env, "Failed to read file");
     return env.Null();
   }
 
-  return Napi::Buffer<uint8_t>::Copy(env, buffer.data(), bytesRead);
+  return Napi::Buffer<uint8_t>::Copy(env, buffer.data(), buffer.size());
 }
 
 Napi::Value CascFile::ReadAllAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Undefined();
 
-  auto* worker = new CascReadAllWorker(env, info.This().As<Napi::Object>(), this);
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new CascReadAllWorker(env, info.This().As<Napi::Object>(), this))->Start();
 }
 
 Napi::Value CascFile::GetSize(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   DWORD fileSize = CascGetFileSize(hFile, nullptr);
   return Napi::Number::New(env, fileSize);
@@ -177,11 +151,7 @@ Napi::Value CascFile::GetSize(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::GetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   LONG distanceToMove = 0;
   DWORD position = CascSetFilePointer(hFile, distanceToMove, nullptr, FILE_CURRENT);
@@ -192,11 +162,7 @@ Napi::Value CascFile::GetPosition(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::SetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected position as first argument")
@@ -212,6 +178,8 @@ Napi::Value CascFile::SetPosition(const Napi::CallbackInfo& info) {
 
 Napi::Value CascFile::Close(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
+
+  if (!RequireIdle(env, pendingOps, "File")) return env.Null();
 
   if (!isOpen) {
     return Napi::Boolean::New(env, false);
@@ -229,11 +197,7 @@ Napi::Value CascFile::Close(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::GetSize64(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   ULONGLONG fileSize = 0;
   if (!CascGetFileSize64(hFile, &fileSize)) {
@@ -247,11 +211,7 @@ Napi::Value CascFile::GetSize64(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::GetPosition64(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   ULONGLONG position = 0;
   if (!CascSetFilePointer64(hFile, 0, &position, FILE_CURRENT)) {
@@ -265,11 +225,7 @@ Napi::Value CascFile::GetPosition64(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::SetPosition64(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected position as first argument")
@@ -296,11 +252,7 @@ Napi::Value CascFile::SetPosition64(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")
@@ -361,11 +313,7 @@ Napi::Value CascFile::GetFileInfo(const Napi::CallbackInfo& info) {
 Napi::Value CascFile::SetFileFlags(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected flags as first argument")

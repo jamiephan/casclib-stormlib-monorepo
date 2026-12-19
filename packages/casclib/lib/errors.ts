@@ -76,10 +76,14 @@ export function invoke<T>(fn: () => T): T {
   }
 }
 
-/** Await a native promise, translating native rejections into CascError. */
-export async function invokeAsync<T>(promise: Promise<T>): Promise<T> {
+/**
+ * Start a native async call and await it, translating both synchronous throws
+ * (argument validation, "not open", "pending async operation") and
+ * rejections into the package's error type.
+ */
+export async function invokeAsync<T>(start: () => Promise<T>): Promise<T> {
   try {
-    return await promise;
+    return await start();
   } catch (err) {
     throw CascError.from(err);
   }

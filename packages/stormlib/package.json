@@ -14,7 +14,6 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
       "require": "./dist/index.js",
       "default": "./dist/index.js"
     },
@@ -22,7 +21,7 @@
   },
   "scripts": {
     "install": "node-gyp-build",
-    "build": "tsc && node ../../scripts/generate-esm.js",
+    "build": "tsc",
     "rebuild": "node-gyp-build && pnpm build",
     "prebuildify": "prebuildify --napi --strip --tag-libc",
     "clean": "node-gyp clean && rimraf dist",

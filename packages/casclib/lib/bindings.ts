@@ -148,10 +148,15 @@ export interface CascStorage {
   // Storage info
   CascGetStorageInfo(infoClass: number): CascStorageInfo;
 
-  // Find operations
+  // Find operations — stateful single cursor per storage (upstream trio).
+  // Starting a new CascFindFirstFile replaces the previous search.
   CascFindFirstFile(mask?: string, listFile?: string): CascFindData | null;
   CascFindNextFile(): CascFindData | null;
   CascFindClose(): boolean;
+
+  // Independent search with its own handle (helper, not in CascLib.h).
+  // Any number can be open at once, so iterations can nest.
+  findFiles(mask?: string, listFile?: string): CascFind;
 
   // Encryption key operations
   CascAddEncryptionKey(keyName: number, key: Buffer): boolean;
@@ -160,6 +165,17 @@ export interface CascStorage {
   CascImportKeysFromFile(filePath: string): boolean;
   CascFindEncryptionKey(keyName: number): Buffer | null;
   CascGetNotFoundEncryptionKey(): number | null;
+}
+
+/**
+ * One independent file search returned by {@link CascStorage.findFiles}.
+ * Owns its own CascLib find handle.
+ */
+export interface CascFind {
+  /** Next match, or null when exhausted. The first call returns the first match. */
+  next(): CascFindData | null;
+  /** Release the find handle. Idempotent; also happens on exhaustion and GC. */
+  close(): boolean;
 }
 
 export interface CascFile {

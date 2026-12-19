@@ -1,13 +1,12 @@
-import { CascFile, CascFileInfoResult } from './bindings';
+import { CascFile, CascFileInfoClass, CascFileInfoResult } from './bindings';
 import { invoke, invokeAsync } from './errors';
-import { kDispose } from './dispose';
 
 /**
  * CascLib File wrapper class
  * Represents an open file in CASC storage.
  *
  * Files are obtained from `Storage.openFile()`. Always `close()` the file
- * when done (or use a `using` block / `withStorage`-style helper).
+ * when done, or declare it with `using`.
  */
 export class File {
   private file: CascFile;
@@ -18,12 +17,11 @@ export class File {
   }
 
   /**
-   * Read data from the file at the current position
-   * @param bytesToRead - Number of bytes to read (default: 4096)
-   * @returns Buffer containing the read data
+   * Read up to `bytesToRead` bytes from the current position.
+   * Returns a shorter (possibly empty) Buffer at end of file.
    */
-  read(bytesToRead?: number): Buffer {
-    return invoke(() => this.file.CascReadFile(bytesToRead || 4096));
+  read(bytesToRead = 4096): Buffer {
+    return invoke(() => this.file.CascReadFile(bytesToRead));
   }
 
   /**
@@ -39,60 +37,29 @@ export class File {
    * The read runs on a libuv worker thread — for online storages this can
    * include CDN downloads, so prefer this over `readAll()` in servers.
    *
-   * Do not perform other operations on this file while the read is pending.
+   * Other calls on this file (including `close()`) throw until it settles.
    */
   readAllAsync(): Promise<Buffer> {
-    return invokeAsync(this.file.readAllAsync());
+    return invokeAsync(() => this.file.readAllAsync());
   }
 
-  /**
-   * Get the file size (32-bit)
-   * @returns File size in bytes
-   */
+  /** File size in bytes (64-bit). */
   getSize(): number {
-    return invoke(() => this.file.CascGetFileSize());
-  }
-
-  /**
-   * Get the file size (64-bit)
-   * @returns File size in bytes
-   */
-  getSize64(): number {
     return invoke(() => this.file.CascGetFileSize64());
   }
 
-  /**
-   * Get the current file position (32-bit)
-   * @returns Current position in bytes
-   */
+  /** Current read position in bytes (64-bit). */
   getPosition(): number {
-    return invoke(() => this.file.CascGetFilePointer());
-  }
-
-  /**
-   * Get the current file position (64-bit)
-   * @returns Current position in bytes
-   */
-  getPosition64(): number {
     return invoke(() => this.file.CascGetFilePointer64());
   }
 
   /**
-   * Set the file position (32-bit)
-   * @param position - New position in bytes
+   * Move the read position (64-bit).
+   * @param position - Offset in bytes
+   * @param moveMethod - FILE_BEGIN (default), FILE_CURRENT or FILE_END
    * @returns The new position
    */
-  setPosition(position: number): number {
-    return invoke(() => this.file.CascSetFilePointer(position));
-  }
-
-  /**
-   * Set the file position (64-bit)
-   * @param position - New position in bytes
-   * @param moveMethod - Move method (FILE_BEGIN, FILE_CURRENT, FILE_END)
-   * @returns The new position
-   */
-  setPosition64(position: number, moveMethod?: number): number {
+  setPosition(position: number, moveMethod?: number): number {
     return invoke(() => this.file.CascSetFilePointer64(position, moveMethod));
   }
 
@@ -101,7 +68,7 @@ export class File {
    * @param infoClass - The type of information to retrieve
    * @returns File information object
    */
-  getFileInfo(infoClass: number): CascFileInfoResult {
+  getFileInfo(infoClass: CascFileInfoClass): CascFileInfoResult {
     return invoke(() => this.file.CascGetFileInfo(infoClass));
   }
 
@@ -115,17 +82,14 @@ export class File {
   }
 
   /**
-   * Close the file
-   * @returns true if closed successfully
+   * Close the file. Throws if an async read is still pending.
+   * @returns false if it was already closed
    */
   close(): boolean {
-    return this.file.CascCloseFile();
+    return invoke(() => this.file.CascCloseFile());
   }
 
-  /**
-   * Symbol.dispose support for `using` blocks (TS 5.2+).
-   */
-  [kDispose](): void {
+  [Symbol.dispose](): void {
     this.close();
   }
 }

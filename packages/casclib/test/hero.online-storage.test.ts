@@ -1,5 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { Storage, File, withStorage, CascError } from "../lib";
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import {
+  Storage,
+  File,
+  CascError,
+  CascStorageBinding,
+  CascFileInfoClass,
+  FILE_CURRENT,
+  FILE_END
+} from "../lib";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -14,8 +22,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
 
     // Open storage once before all tests to reuse cached data
     beforeAll(() => {
-      storage = new Storage();
-      storage.openOnline(TEST_ONLINE_STORAGE);
+      storage = Storage.openOnline(TEST_ONLINE_STORAGE);
     });
 
     // Clean up after all tests complete
@@ -33,27 +40,37 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       }
     });
 
+    it("should return an open Storage instance", () => {
+      expect(storage).toBeInstanceOf(Storage);
+      expect(storage.isOpen).toBe(true);
+    });
+
     it("should list XML files (total file count > 1)", () => {
-      let fileCount = 0;
-      const findData = storage.findFirstFile("*.xml");
+      expect(storage.listFiles("*.xml").length).toBeGreaterThan(1);
+    });
 
-      if (findData) {
-        fileCount++;
-
-        // Count additional files
-        while (storage.findNextFile()) {
+    it("the low-level legacy find cursor matches listFiles()", () => {
+      // CascFindFirstFile / CascFindNextFile / CascFindClose are a single
+      // cursor per storage and only exist on the binding. Reopening the same
+      // connection reuses the cache downloaded by beforeAll.
+      const binding = new CascStorageBinding();
+      expect(binding.CascOpenOnlineStorage(TEST_ONLINE_STORAGE, 0)).toBe(true);
+      try {
+        let fileCount = 0;
+        if (binding.CascFindFirstFile("*.xml")) {
           fileCount++;
+          while (binding.CascFindNextFile()) fileCount++;
+          expect(binding.CascFindClose()).toBe(true);
         }
-
-        storage.findClose();
+        expect(fileCount).toBe(storage.listFiles("*.xml").length);
+      } finally {
+        binding.CascCloseStorage();
       }
-
-      expect(fileCount).toBeGreaterThan(1);
     });
 
     it("should read DataBuildId.txt and content should start with 'B'", () => {
       const fileName = "mods/core.stormmod/base.stormdata/DataBuildId.txt";
-      expect(storage.fileExists(fileName)).toBe(true);
+      expect(storage.hasFile(fileName)).toBe(true);
 
       const file = storage.openFile(fileName);
       const content = file.readAll();
@@ -77,7 +94,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
 
     it("should verify file does not exist for invalid path", () => {
       const invalidFileName = "non/existent/file.txt";
-      const exists = storage.fileExists(invalidFileName);
+      const exists = storage.hasFile(invalidFileName);
 
       expect(exists).toBe(false);
     });
@@ -125,18 +142,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       const results: { [key: string]: number } = {};
 
       for (const pattern of patterns) {
-        let count = 0;
-        const findData = storage.findFirstFile(pattern);
-
-        if (findData) {
-          count++;
-          while (storage.findNextFile()) {
-            count++;
-          }
-          storage.findClose();
-        }
-
-        results[pattern] = count;
+        results[pattern] = storage.listFiles(pattern).length;
       }
 
       // Expect at least some files for each pattern
@@ -173,27 +179,9 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
     });
   });
 
-  describe("CascStorage", () => {
-    let storage: Storage;
-
-    beforeEach(() => {
-      storage = new Storage();
-    });
-
-    afterEach(() => {
-      if (storage) {
-        storage.close();
-      }
-    });
-
-    it("should create a storage instance", () => {
-      expect(storage).toBeInstanceOf(Storage);
-    });
-
-    it("should throw error when opening non-existent storage", () => {
-      expect(() => {
-        storage.open("/non/existent/path");
-      }).toThrow();
+  describe("Storage.open", () => {
+    it("should throw CascError when opening non-existent storage", () => {
+      expect(() => Storage.open("/non/existent/path")).toThrow(CascError);
     });
   });
 
@@ -216,8 +204,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
     const HELPERS_CONN = `${HELPERS_TEMP_DIR}*hero*us`;
 
     beforeAll(() => {
-      helperStorage = new Storage();
-      helperStorage.openOnline(HELPERS_CONN);
+      helperStorage = Storage.openOnline(HELPERS_CONN);
     });
 
     afterAll(() => {
@@ -229,10 +216,9 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       }
     });
 
-    describe("Storage.hasFile (alias for fileExists)", () => {
-      it("returns same result as fileExists for existing file", () => {
+    describe("Storage.hasFile", () => {
+      it("returns true for an existing file", () => {
         expect(helperStorage.hasFile(dataBuildId)).toBe(true);
-        expect(helperStorage.hasFile(dataBuildId)).toBe(helperStorage.fileExists(dataBuildId));
       });
 
       it("returns false for missing file", () => {
@@ -240,27 +226,24 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
     });
 
-    describe("Storage.readFile / readFileAsString / readFileAsJson", () => {
+    describe("Storage.readFile / readFileAsync", () => {
       it("readFile returns non-empty Buffer", () => {
         const buf = helperStorage.readFile(dataBuildId);
         expect(Buffer.isBuffer(buf)).toBe(true);
         expect(buf.length).toBeGreaterThan(0);
       });
 
-      it("readFileAsString decodes the same bytes as readFile", () => {
+      it("readFile with an encoding decodes the same bytes as readFile", () => {
         const buf = helperStorage.readFile(dataBuildId);
-        const str = helperStorage.readFileAsString(dataBuildId);
+        const str = helperStorage.readFile(dataBuildId, "utf-8");
         expect(str).toBe(buf.toString("utf-8"));
         expect(str.startsWith("B")).toBe(true);
+        expect(helperStorage.readFile(dataBuildId, { encoding: "utf-8" })).toBe(str);
       });
 
-      it("readFileAsJson throws SyntaxError on non-JSON content", () => {
-        expect(() => helperStorage.readFileAsJson(dataBuildId)).toThrow(SyntaxError);
-      });
-
-      it("readFileAsStringAsync matches the sync variant", async () => {
-        const sync = helperStorage.readFileAsString(dataBuildId);
-        await expect(helperStorage.readFileAsStringAsync(dataBuildId)).resolves.toBe(sync);
+      it("readFileAsync with an encoding matches the sync variant", async () => {
+        const sync = helperStorage.readFile(dataBuildId, "utf-8");
+        await expect(helperStorage.readFileAsync(dataBuildId, "utf-8")).resolves.toBe(sync);
       });
 
     });
@@ -285,20 +268,20 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
     });
 
-    describe("Storage.findFilesMatching", () => {
+    describe("Storage.listFiles(RegExp)", () => {
       it("returns only entries whose fileName matches the regex", () => {
         // CASC find data normalizes file names to lowercase
         const pattern = /databuildid\.txt$/i;
-        const matches = helperStorage.findFilesMatching(pattern);
+        const matches = helperStorage.listFiles(pattern);
         expect(matches.length).toBeGreaterThan(0);
         expect(matches.every(f => pattern.test(f.fileName))).toBe(true);
         expect(matches.length).toBe(
-          helperStorage.findAllFiles("*DataBuildId.txt").length
+          helperStorage.listFiles("*DataBuildId.txt").length
         );
       });
 
       it("returns an empty array when nothing matches", () => {
-        expect(helperStorage.findFilesMatching(/^no-such-file-anywhere$/)).toEqual([]);
+        expect(helperStorage.listFiles(/^no-such-file-anywhere$/)).toEqual([]);
       });
     });
 
@@ -346,36 +329,20 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
     });
 
-    describe("Storage.findAllFiles / getFileNames / forEachFile", () => {
-      it("findAllFiles returns an array of CascFindData entries", () => {
-        const entries = helperStorage.findAllFiles("*.xml");
+    describe("Storage.listFiles / files", () => {
+      it("listFiles returns an array of CascFindData entries", () => {
+        const entries = helperStorage.listFiles("*.xml");
         expect(Array.isArray(entries)).toBe(true);
         expect(entries.length).toBeGreaterThan(0);
         expect(entries[0]).toHaveProperty("fileName");
         expect(entries[0]).toHaveProperty("fileSize");
       });
 
-      it("getFileNames returns string array equal to fileName-mapped entries", () => {
-        const names = helperStorage.getFileNames("*.txt");
-        const entries = helperStorage.findAllFiles("*.txt");
-        expect(names).toEqual(entries.map(e => e.fileName));
-      });
-
-      it("forEachFile visits each entry exactly once", () => {
+      it("files() visits the same entries as listFiles, each exactly once", () => {
         const seen: string[] = [];
-        helperStorage.forEachFile("*.txt", e => { seen.push(e.fileName); });
-        const names = helperStorage.getFileNames("*.txt");
+        for (const e of helperStorage.files("*.txt")) seen.push(e.fileName);
+        const names = helperStorage.listFiles("*.txt").map(e => e.fileName);
         expect(seen.slice().sort()).toEqual(names.slice().sort());
-      });
-
-      it("forEachFile stops when callback returns false", () => {
-        let count = 0;
-        helperStorage.forEachFile("*.xml", () => {
-          count++;
-          if (count >= 2) return false;
-          return undefined;
-        });
-        expect(count).toBe(2);
       });
     });
 
@@ -387,30 +354,30 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
     });
 
-    describe("File 64-bit positioning and info", () => {
-      it("getSize64 / setPosition64 / getPosition64 work", () => {
-        const file = helperStorage.openFile(dataBuildId);
-        try {
-          const size = file.getSize64();
-          expect(size).toBe(file.getSize());
+    describe("File positioning (64-bit) and info", () => {
+      it("getSize / setPosition / getPosition with move methods", () => {
+        // Query getFileInfo before opening: while another handle to the same
+        // file is open (after its getSize), the native 32-bit
+        // CascGetFileSize inside getFileInfo reports CASC_INVALID_SIZE.
+        const expected = helperStorage.getFileInfo(dataBuildId)?.size;
+        using file = helperStorage.openFile(dataBuildId);
+        const size = file.getSize();
+        expect(size).toBe(expected);
 
-          expect(file.setPosition64(2)).toBe(2);
-          expect(file.getPosition64()).toBe(2);
-          expect(file.getPosition()).toBe(2);
-        } finally {
-          file.close();
-        }
+        expect(file.getPosition()).toBe(0);
+        expect(file.setPosition(2)).toBe(2);
+        expect(file.getPosition()).toBe(2);
+        expect(file.setPosition(1, FILE_CURRENT)).toBe(3);
+        expect(file.setPosition(0, FILE_END)).toBe(size);
+        expect(file.getPosition()).toBe(size);
+        expect(file.read(16).length).toBe(0);
       });
 
       it("getFileInfo(FullInfo) reports the content size", () => {
-        const file = helperStorage.openFile(dataBuildId);
-        try {
-          const info = file.getFileInfo(2 /* CascFileInfoClass.FullInfo */);
-          expect(info).toBeDefined();
-          expect(info.contentSize).toBe(file.getSize64());
-        } finally {
-          file.close();
-        }
+        using file = helperStorage.openFile(dataBuildId);
+        const info = file.getFileInfo(CascFileInfoClass.FullInfo);
+        expect(info).toBeDefined();
+        expect(info.contentSize).toBe(file.getSize());
       });
     });
 
@@ -463,7 +430,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
     });
 
-    describe("withStorage", () => {
+    describe("try/finally and using", () => {
       const WS_TEMP_DIR = os.tmpdir() + "/CASCLIB_TESTS_withStorage_hero";
       const WS_CONN = `${WS_TEMP_DIR}*hero*us`;
 
@@ -473,46 +440,51 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
         }
       });
 
-      it("invokes callback and returns its value", () => {
-        const got = withStorage(s => {
-          s.openOnline(WS_CONN);
-          return s.fileExists(dataBuildId);
-        });
-        expect(got).toBe(true);
-      });
-
-      it("closes storage even when callback throws", () => {
-        const sentinel = new Error("boom");
-        expect(() => withStorage(s => {
-          s.openOnline(WS_CONN);
-          throw sentinel;
-        })).toThrow(sentinel);
-      });
-
-      it("tolerates a callback that closes the storage itself", () => {
-        expect(() => withStorage(s => {
-          s.openOnline(WS_CONN);
+      it("try/finally closes the storage after use", () => {
+        const s = Storage.openOnline(WS_CONN);
+        try {
+          expect(s.hasFile(dataBuildId)).toBe(true);
+        } finally {
           s.close();
-        })).not.toThrow();
+        }
+        expect(s.isOpen).toBe(false);
+      });
+
+      it("using closes the storage even when the block throws", () => {
+        const sentinel = new Error("boom");
+        let captured: Storage | undefined;
+        expect(() => {
+          using s = Storage.openOnline(WS_CONN);
+          captured = s;
+          throw sentinel;
+        }).toThrow(sentinel);
+        expect(captured!.isOpen).toBe(false);
+      });
+
+      it("using tolerates an explicit close() inside the block", () => {
+        expect(() => {
+          using s = Storage.openOnline(WS_CONN);
+          expect(s.close()).toBe(true);
+        }).not.toThrow();
       });
     });
 
     describe("Symbol.dispose", () => {
-      it("is defined on the global Symbol after module load", () => {
-        expect(typeof (Symbol as any).dispose).toBe("symbol");
+      it("is natively defined on the global Symbol", () => {
+        expect(typeof Symbol.dispose).toBe("symbol");
       });
 
       it("Storage[Symbol.dispose] closes the storage", () => {
         const tmp = os.tmpdir() + "/CASCLIB_TESTS_dispose_hero";
         const conn = `${tmp}*hero*us`;
-        const s = new Storage();
+        const s = Storage.openOnline(conn);
         try {
-          s.openOnline(conn);
-          expect(s.fileExists(dataBuildId)).toBe(true);
-          (s as any)[(Symbol as any).dispose]();
-          expect(() => s.fileExists("anything")).toThrow(/not open/i);
+          expect(s.hasFile(dataBuildId)).toBe(true);
+          s[Symbol.dispose]();
+          expect(s.isOpen).toBe(false);
+          expect(() => s.hasFile("anything")).toThrow(/not open/i);
         } finally {
-          try { s.close(); } catch { /* already closed */ }
+          s.close();
           if (fs.existsSync(tmp)) {
             try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
           }
@@ -522,7 +494,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       it("File[Symbol.dispose] closes the file", () => {
         const f = helperStorage.openFile(dataBuildId);
         expect(f.readAll().length).toBeGreaterThan(0);
-        (f as any)[(Symbol as any).dispose]();
+        f[Symbol.dispose]();
         expect(f.close()).toBe(false);
       });
     });
@@ -555,7 +527,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
         const s = Storage.openOnline(MODERN_CONN);
         try {
           expect(s.isOpen).toBe(true);
-          expect(s.fileExists(dataBuildId)).toBe(true);
+          expect(s.hasFile(dataBuildId)).toBe(true);
         } finally {
           s.close();
         }
@@ -581,13 +553,27 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
         }
         expect(seen.length).toBe(3);
         // The find handle must have been released — a fresh full scan still works
-        expect(helperStorage.findAllFiles("*.xml").length).toBeGreaterThanOrEqual(3);
+        expect(helperStorage.listFiles("*.xml").length).toBeGreaterThanOrEqual(3);
+      });
+
+      it("files() iterations nest: each has its own native find handle", () => {
+        // Before Storage.findFiles existed, every search shared one handle on
+        // the storage, so the inner loop's close silently ended the outer one.
+        const outer = helperStorage.listFiles("*.xml").slice(0, 3).length;
+        let outerSeen = 0;
+        let innerTotal = 0;
+        for (const _ of helperStorage.files("*.xml")) {
+          outerSeen++;
+          for (const __ of helperStorage.files("*DataBuildId.txt")) innerTotal++;
+          if (outerSeen >= 3) break;
+        }
+        expect(outerSeen).toBe(outer);
+        expect(innerTotal).toBeGreaterThanOrEqual(outer);
       });
 
       it("sync open failure throws CascError with code and codeName", () => {
-        const s = new Storage();
         try {
-          s.open("/non/existent/casc/storage");
+          Storage.open("/non/existent/casc/storage");
           expect.unreachable("expected open() to throw");
         } catch (err) {
           expect(err).toBeInstanceOf(CascError);
@@ -598,8 +584,7 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
       });
 
       it("async open failure rejects with CascError", async () => {
-        const s = new Storage();
-        await expect(s.openAsync("/non/existent/casc/storage")).rejects.toBeInstanceOf(CascError);
+        await expect(Storage.openAsync("/non/existent/casc/storage")).rejects.toBeInstanceOf(CascError);
       });
     });
   });

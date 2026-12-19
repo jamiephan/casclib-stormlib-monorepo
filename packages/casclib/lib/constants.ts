@@ -5,8 +5,8 @@
 import { native } from './bindings';
 
 // Version constants
-export const CASCLIB_VERSION: number = native.CASCLIB_VERSION || 0x0300;
-export const CASCLIB_VERSION_STRING: string = "3.0";
+export const CASCLIB_VERSION: number = native.CASCLIB_VERSION;
+export const CASCLIB_VERSION_STRING: string = native.CASCLIB_VERSION_STRING;
 
 // File positioning constants
 export const FILE_BEGIN: number = native.FILE_BEGIN;

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { Storage, File } from "../lib";
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Storage, File, CascError } from "../lib";
 import * as fs from "fs";
 import * as os from "os";
 
@@ -13,8 +13,7 @@ describe("CascLib - Blizzard Arcade Collection Retail (rtro)", () => {
 
     // Open storage once before all tests to reuse cached data
     beforeAll(() => {
-      storage = new Storage();
-      storage.openOnline(TEST_ONLINE_STORAGE);
+      storage = Storage.openOnline(TEST_ONLINE_STORAGE);
     });
 
     // Clean up after all tests complete
@@ -32,27 +31,20 @@ describe("CascLib - Blizzard Arcade Collection Retail (rtro)", () => {
       }
     });
 
+    it("should return an open Storage instance", () => {
+      expect(storage).toBeInstanceOf(Storage);
+      expect(storage.isOpen).toBe(true);
+    });
+
     it("should list EXE files (total file count >= 1)", () => {
-      let fileCount = 0;
-      const findData = storage.findFirstFile("*.exe");
-
-      if (findData) {
-        fileCount++;
-
-        // Count additional files
-        while (storage.findNextFile()) {
-          fileCount++;
-        }
-
-        storage.findClose();
-      }
+      const fileCount = storage.listFiles("*.exe").length;
 
       expect(fileCount).toBeGreaterThanOrEqual(1);
     });
 
     it("should verify file does not exist for invalid path", () => {
       const invalidFileName = "non/existent/file.txt";
-      const exists = storage.fileExists(invalidFileName);
+      const exists = storage.hasFile(invalidFileName);
 
       expect(exists).toBe(false);
     });
@@ -64,42 +56,36 @@ describe("CascLib - Blizzard Arcade Collection Retail (rtro)", () => {
     });
 
     it("should find at least one EXE file and retrieve its info", () => {
-      const findData = storage.findFirstFile("*.exe");
-      expect(findData).not.toBeNull();
+      const [first] = storage.files("*.exe");
+      expect(first).toBeDefined();
 
-      if (findData) {
-        const exeFileName = findData.fileName;
-
-        const info = storage.getFileInfo(exeFileName);
-        expect(info).not.toBeNull();
-        expect(info).toHaveProperty("name");
-        expect(info).toHaveProperty("size");
-        expect(typeof info?.size).toBe("number");
-        expect(info?.size).toBeGreaterThan(0);
-
-        storage.findClose();
-      }
+      const info = storage.getFileInfo(first.fileName);
+      expect(info).not.toBeNull();
+      expect(info).toHaveProperty("name");
+      expect(info).toHaveProperty("size");
+      expect(typeof info?.size).toBe("number");
+      expect(info?.size).toBeGreaterThan(0);
     });
 
     // The online storage was already fully downloaded into TEMP_DIR by the
     // beforeAll above, so TEMP_DIR itself is now a complete, valid local CASC
     // storage directory. Reopening it directly (no CDN params) exercises the
-    // success paths of open()/openAsync()/openEx() without any extra network
+    // success paths of Storage.open()/openAsync()/openEx() without any extra network
     // access — those paths are otherwise only reachable with real CASC data.
     describe("reopening the downloaded cache as a local storage", () => {
-      it("Storage.open() / instance open() succeed for a real local storage", () => {
+      it("Storage.open() succeeds for a real local storage", () => {
         const local = Storage.open(TEMP_DIR);
         expect(local.isOpen).toBe(true);
         local.close();
       });
 
-      it("Storage.openAsync() / instance openAsync() succeed for a real local storage", async () => {
+      it("Storage.openAsync() succeeds for a real local storage", async () => {
         const local = await Storage.openAsync(TEMP_DIR);
         expect(local.isOpen).toBe(true);
         local.close();
       });
 
-      it("Storage.openEx() / instance openEx() succeed for a real local storage", () => {
+      it("Storage.openEx() succeeds for a real local storage", () => {
         const local = Storage.openEx(TEMP_DIR);
         expect(local.isOpen).toBe(true);
         local.close();
@@ -107,27 +93,9 @@ describe("CascLib - Blizzard Arcade Collection Retail (rtro)", () => {
     });
   });
 
-  describe("CascStorage", () => {
-    let storage: Storage;
-
-    beforeEach(() => {
-      storage = new Storage();
-    });
-
-    afterEach(() => {
-      if (storage) {
-        storage.close();
-      }
-    });
-
-    it("should create a storage instance", () => {
-      expect(storage).toBeInstanceOf(Storage);
-    });
-
-    it("should throw error when opening non-existent storage", () => {
-      expect(() => {
-        storage.open("/non/existent/path");
-      }).toThrow();
+  describe("Storage.open", () => {
+    it("should throw CascError when opening non-existent storage", () => {
+      expect(() => Storage.open("/non/existent/path")).toThrow(CascError);
     });
   });
 

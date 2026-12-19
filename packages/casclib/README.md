@@ -148,14 +148,17 @@ try {
 
 ### Opening a CASC Storage
 
+A `Storage` is always open: obtain one from a static factory, and close it when done (or declare it with `using`).
+
 ```typescript
 import { Storage } from '@jamiephan/casclib';
 
 const storage = Storage.open('/path/to/heroes/HeroesData');
-// (the instance API still works: const storage = new Storage(); storage.open(...))
+// or, without blocking the event loop:
+// const storage = await Storage.openAsync('/path/to/heroes/HeroesData');
 
 // Check if a file exists
-if (storage.fileExists('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml')) {
+if (storage.hasFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml')) {
   console.log('File exists!');
 }
 
@@ -164,27 +167,37 @@ const info = storage.getFileInfo('mods/heroesdata.stormmod/base.stormdata/gameda
 if (info) {
   console.log(`File: ${info.name}, Size: ${info.size} bytes`);
 }
+
+storage.close();
+```
+
+With `using`, the storage closes at the end of the block, even if it throws:
+
+```typescript
+{
+  using storage = Storage.open('/path/to/heroes/HeroesData');
+  console.log(storage.getProductInfo());
+} // storage.close() runs here
 ```
 
 ### Reading Files
 
 ```typescript
-// Open and read a file
-const file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
+// Whole file: a Buffer, or a string when an encoding is given (like fs.readFileSync)
+const bytes = storage.readFile('mods/core.stormmod/base.stormdata/DataBuildId.txt');
+const text = storage.readFile('mods/core.stormmod/base.stormdata/DataBuildId.txt', 'utf-8');
+const json = JSON.parse(storage.readFile('some/config.json', 'utf-8'));
 
-// Read all content at once
-const content = file.readAll();
-console.log(content.toString());
+// Off the event loop (for online storages a read can include CDN downloads)
+const asyncText = await storage.readFileAsync('mods/core.stormmod/base.stormdata/DataBuildId.txt', 'utf-8');
 
-// Or read in chunks
-file.setPosition(0); // Reset to beginning
-const chunk = file.read(1024); // Read 1024 bytes
-
-// Check file size and position
+// Streaming reads through a File
+using file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
+const chunk = file.read(1024); // Read up to 1024 bytes
+file.setPosition(0);           // Back to the beginning
 console.log(`Size: ${file.getSize()}, Position: ${file.getPosition()}`);
-
-// Close the file when done
-file.close();
+const content = file.readAll();
+// file.close() runs at the end of the enclosing block
 ```
 
 ### Online Storage
@@ -192,51 +205,55 @@ file.close();
 ```typescript
 // Connect to online CASC storage
 // Format: local_cache_folder[*cdn_server_url]*code_name[*region]
-const storage = new Storage();
+// Opening downloads manifests from the CDN and can take minutes — prefer the async factory.
 
 // Windows - Basic usage with cache folder and product code
-storage.openOnline('C:/Temp/CASC/Cache*hero');
+const storage = await Storage.openOnlineAsync('C:/Temp/CASC/Cache*hero');
 
 // Linux - Basic usage
-storage.openOnline('/tmp/casc/cache*hero');
+// await Storage.openOnlineAsync('/tmp/casc/cache*hero');
 
 // With CDN server specified
-storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero');
+// await Storage.openOnlineAsync('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero');
 
 // With region specified (uses default CDN)
-storage.openOnline('/tmp/casc/cache*hero*us');
+// await Storage.openOnlineAsync('/tmp/casc/cache*hero*us');
 
 // Full format with all parameters
-storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
+// await Storage.openOnlineAsync('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
 
-if (storage.fileExists('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml')) {
-  const file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
-  const data = file.readAll();
-  console.log(data.toString())
-  file.close();
+try {
+  const name = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
+  if (storage.hasFile(name)) {
+    console.log(await storage.readFileAsync(name, 'utf-8'));
+  }
+} finally {
+  storage.close();
 }
-
-storage.close();
 ```
 
 ### Finding Files
 
 ```typescript
-// Find files matching a pattern
-const findData = storage.findFirstFile('*.xml');
-if (findData) {
-  console.log(`Found: ${findData.fileName} (${findData.fileSize} bytes)`);
-  
-  // Continue finding
-  let nextFile = storage.findNextFile();
-  while (nextFile) {
-    console.log(`Found: ${nextFile.fileName}`);
-    nextFile = storage.findNextFile();
-  }
-  
-  storage.findClose();
+// Lazy iteration with a CASC wildcard mask (filtered natively)
+for (const entry of storage.files('*.xml')) {
+  console.log(`Found: ${entry.fileName} (${entry.fileSize} bytes)`);
 }
+
+// Or a RegExp tested against each fileName
+for (const entry of storage.files(/\.stormmap$/i)) {
+  console.log(entry.fileName);
+}
+
+// Everything as an array
+const xmlFiles = storage.listFiles('*.xml');
+const names = storage.listFiles(/abathur/i).map(f => f.fileName);
+
+// Iterating the storage itself yields every file
+for (const entry of storage) { /* ... */ }
 ```
+
+Each iteration owns its own native find handle, so loops can nest, and the handle is released on exhaustion, `break`, or throw.
 
 ### Encryption Keys
 
@@ -260,27 +277,21 @@ if (keyData) {
 ### Complete Example
 
 ```typescript
-import { Storage } from '@jamiephan/casclib';
+import { Storage, CascError } from '@jamiephan/casclib';
 
 async function readGameFile() {
-  const storage = new Storage();
-  
+  using storage = await Storage.openAsync('/path/to/heroes/HeroesData');
+
+  const heroDataPath = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
+  if (!storage.hasFile(heroDataPath)) return;
+
   try {
-    storage.open('/path/to/heroes/HeroesData');
-    
-    const heroDataPath = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
-    if (storage.fileExists(heroDataPath)) {
-      const file = storage.openFile(heroDataPath);
-      const content = file.readAll();
-      
-      console.log(`File size: ${file.getSize()} bytes`);
-      console.log(`Position: ${file.getPosition()}`);
-      console.log('Content:', content.toString());
-      
-      file.close();
-    }
-  } finally {
-    storage.close();
+    const content = await storage.readFileAsync(heroDataPath, 'utf-8');
+    console.log(`File size: ${storage.getFileSize(heroDataPath)} bytes`);
+    console.log('Content:', content);
+  } catch (err) {
+    if (err instanceof CascError) console.error(err.codeName, err.message);
+    throw err;
   }
 }
 
@@ -291,19 +302,12 @@ readGameFile();
 
 ### Storage
 
-#### Constructor
+#### Opening (static factories)
 
-##### `constructor()`
-Creates a new Storage instance.
+A `Storage` is open from the moment a factory returns it until `close()`. There is no unopened state and no instance `open()` method. Every factory throws (or rejects with) a `CascError` if the storage cannot be opened.
 
-```typescript
-const storage = new Storage();
-```
-
-#### Storage Operations
-
-##### `open(path: string, options?: StorageOpenOptions): void`
-Opens a CASC storage at the specified path.
+##### `Storage.open(path: string, options?: StorageOpenOptions): Storage`
+Opens a local CASC storage.
 
 **Parameters:**
 - `path`: Path to the CASC storage directory (e.g., `/path/to/game/Data`)
@@ -312,12 +316,15 @@ Opens a CASC storage at the specified path.
 
 **Example:**
 ```typescript
-storage.open('/path/to/heroes/HeroesData');
-storage.open('/path/to/heroes/HeroesData', { flags: 0 });
+const storage = Storage.open('/path/to/heroes/HeroesData');
+const withFlags = Storage.open('/path/to/heroes/HeroesData', { flags: 0 });
 ```
 
-##### `openEx(params: string, options?: CascOpenStorageExOptions): void`
-Opens a CASC storage with extended parameters.
+##### `Storage.openAsync(path: string, options?: StorageOpenOptions): Promise<Storage>`
+Like `Storage.open`, but opens on a worker thread (does not block the event loop).
+
+##### `Storage.openEx(params: string, options?: CascOpenStorageExOptions): Storage`
+Opens a CASC storage with extended parameters (`CascOpenStorageEx`).
 
 **Parameters:**
 - `params`: Path or parameter string
@@ -333,7 +340,7 @@ Opens a CASC storage with extended parameters.
 
 **Example:**
 ```typescript
-storage.openEx('/path/to/storage', {
+const storage = Storage.openEx('/path/to/storage', {
   localPath: '/path/to/storage',
   codeName: 'hero',
   region: 'us',
@@ -341,11 +348,11 @@ storage.openEx('/path/to/storage', {
 });
 ```
 
-##### `openOnline(path: string, options?: StorageOpenOptions): void`
-Opens an online CASC storage.
+##### `Storage.openOnline(connection: string, options?: StorageOpenOptions): Storage`
+Opens an online CASC storage. Opening downloads manifests and indexes from Blizzard's CDN and can block for minutes — prefer `Storage.openOnlineAsync`.
 
 **Parameters:**
-- `path`: Connection string in the format: `local_cache_folder[*cdn_server_url]*code_name[*region]`
+- `connection`: Connection string in the format: `local_cache_folder[*cdn_server_url]*code_name[*region]`
   - `local_cache_folder`: Local cache directory for downloaded game data (reusable across runs)
     - Windows: `C:/Temp/CASC/Cache`
     - Linux: `/tmp/casc/cache`
@@ -358,35 +365,52 @@ Opens an online CASC storage.
 **Examples:**
 ```typescript
 // Windows - Minimal format: cache folder and product code
-storage.openOnline('C:/Temp/CASC/Cache*hero');
+Storage.openOnline('C:/Temp/CASC/Cache*hero');
 
 // Linux - Minimal format
-storage.openOnline('/tmp/casc/cache*hero');
+Storage.openOnline('/tmp/casc/cache*hero');
 
 // With CDN server specified
-storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero');
+Storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero');
 
 // With region specified (uses default CDN)
-storage.openOnline('/tmp/casc/cache*hero*us');
+Storage.openOnline('/tmp/casc/cache*hero*us');
 
 // Full format with all parameters
-storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
+Storage.openOnline('C:/Temp/CASC/Cache*http://us.patch.battle.net:1119*hero*us');
 
 // World of Warcraft EU region
-storage.openOnline('/tmp/casc/cache*wow*eu');
+Storage.openOnline('/tmp/casc/cache*wow*eu');
 ```
+
+##### `Storage.openOnlineAsync(connection: string, options?: StorageOpenOptions): Promise<Storage>`
+Like `Storage.openOnline`, but opens on a worker thread. Same connection string format.
+
+##### `new Storage(binding: CascStorage)`
+Wraps an already-open low-level binding. Only needed when supplying your own `CascStorage` implementation (for example an in-memory fake in tests); use the static factories otherwise.
+
+#### Lifecycle
+
+##### `isOpen: boolean`
+`true` from creation until `close()` succeeds.
 
 ##### `close(): boolean`
-Closes the storage and releases resources.
+Closes the storage and releases resources. Files opened from it stay readable until they are closed themselves (CascLib reference-counts the storage). Throws if an async operation on this storage is still pending.
 
-**Returns:** `true` if closed successfully, `false` otherwise.
+**Returns:** `true` if it was open, `false` if it was already closed.
 
 ```typescript
-const closed = storage.close();
+storage.close(); // true
+storage.close(); // false
 ```
 
-##### `getStorageInfo(infoClass: number): CascStorageInfo`
-Gets storage information.
+##### `[Symbol.dispose](): void`
+Calls `close()`, so `using storage = Storage.open(...)` closes it at the end of the block.
+
+#### Storage Information
+
+##### `getStorageInfo(infoClass: CascStorageInfoClass): CascStorageInfo`
+Gets storage information (`CascGetStorageInfo`).
 
 **Parameters:**
 - `infoClass`: The type of information to retrieve
@@ -427,7 +451,7 @@ Opens a file from the storage.
 const file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
 ```
 
-##### `fileExists(filename: string): boolean`
+##### `hasFile(filename: string): boolean`
 Checks if a file exists in the storage.
 
 **Parameters:**
@@ -437,7 +461,7 @@ Checks if a file exists in the storage.
 
 **Example:**
 ```typescript
-if (storage.fileExists('some-file.txt')) {
+if (storage.hasFile('some-file.txt')) {
   console.log('File exists!');
 }
 ```
@@ -477,23 +501,29 @@ const size = storage.getFileSize('some-file.txt');
 #### Reading & Extracting
 
 ##### `readFile(filename: string, options?: FileOpenOptions): Buffer`
-Reads a whole file from storage. Opens and closes the file internally.
+##### `readFile(filename: string, options: BufferEncoding | ReadFileOptions): string`
+Reads a whole file from storage (opens and closes the file internally). Same convention as `fs.readFileSync`: returns a `Buffer`, or a `string` when an encoding is given — either as the second argument or as `encoding` in the options object.
 
-##### `readFileAsync(filename: string, options?: FileOpenOptions): Promise<Buffer>`
-Like `readFile`, but the read runs on a worker thread (does not block the event loop).
-
-##### `readFileAsString(filename: string, encoding?: BufferEncoding): string`
-Reads a file from storage as a string (default encoding: 'utf-8').
-
-##### `readFileAsStringAsync(filename: string, encoding?: BufferEncoding): Promise<string>`
-Like `readFileAsString`, but the read runs on a worker thread.
-
-##### `readFileAsJson<T>(filename: string): T`
-Reads a file from storage and parses it as JSON.
+**Parameters:**
+- `filename`: Name of the file
+- `options`: An encoding (e.g. `'utf-8'`), or an object with
+  - `flags`: Open flags (number)
+  - `encoding`: Decode the content to a string
 
 **Example:**
 ```typescript
-const buildId = storage.readFileAsString('mods/core.stormmod/base.stormdata/DataBuildId.txt');
+const bytes = storage.readFile('mods/core.stormmod/base.stormdata/DataBuildId.txt');
+const buildId = storage.readFile('mods/core.stormmod/base.stormdata/DataBuildId.txt', 'utf-8');
+const sameThing = storage.readFile('mods/core.stormmod/base.stormdata/DataBuildId.txt', { encoding: 'utf-8' });
+const config = JSON.parse(storage.readFile('some/config.json', 'utf-8'));
+```
+
+##### `readFileAsync(filename: string, options?: FileOpenOptions): Promise<Buffer>`
+##### `readFileAsync(filename: string, options: BufferEncoding | ReadFileOptions): Promise<string>`
+Like `readFile`, but the read runs on a worker thread (does not block the event loop). Same return convention.
+
+```typescript
+const text = await storage.readFileAsync('mods/core.stormmod/base.stormdata/DataBuildId.txt', 'utf-8');
 ```
 
 ##### `extractFile(filename: string, destination: string): number`
@@ -502,14 +532,14 @@ Extracts a file from storage to a path on disk. Returns the number of bytes writ
 ##### `extractFileAsync(filename: string, destination: string): Promise<number>`
 Like `extractFile`, but reads and writes without blocking the event loop.
 
-##### `extractFiles(outputDir: string, pattern?: string | RegExp): { extracted: string[]; failed: string[] }`
-Extracts every file matching a CASC mask (string) or regular expression to a directory, preserving the storage's directory structure (subdirectories are created as needed). Files that cannot be extracted (e.g. encrypted without keys) are skipped and reported in `failed`.
+##### `extractFiles(outputDir: string, pattern?: FilePattern): ExtractResult`
+Extracts every file matching a CASC mask (string) or regular expression to a directory, preserving the storage's directory structure (subdirectories are created as needed). Files that cannot be extracted (e.g. encrypted without keys) and names that would escape `outputDir` are skipped and reported in `failed`.
 
 **Parameters:**
 - `outputDir`: Output directory
 - `pattern`: CASC mask like `'*.txt'` or a RegExp tested against `fileName` (default: all files)
 
-**Returns:** Object with the file names that were `extracted` and the ones that `failed`
+**Returns:** `ExtractResult` — the file names that were `extracted` and the ones that `failed`
 
 **Example:**
 ```typescript
@@ -517,70 +547,50 @@ const { extracted, failed } = storage.extractFiles('./out', /\.xml$/i);
 console.log(`Extracted ${extracted.length} files (${failed.length} failed)`);
 ```
 
-##### `extractFilesAsync(outputDir: string, pattern?: string | RegExp): Promise<{ extracted: string[]; failed: string[] }>`
+##### `extractFilesAsync(outputDir: string, pattern?: FilePattern): Promise<ExtractResult>`
 Like `extractFiles`, but reads and writes on worker threads without blocking the event loop. Files are extracted sequentially — a storage handle must not run concurrent operations.
 
-#### File Finding
+#### File Enumeration
 
-##### `findFirstFile(mask?: string, listFile?: string): CascFindData | null`
-Finds the first file matching the mask.
+A `FilePattern` is either a CASC wildcard mask string (e.g. `*.xml`, `Interface\\*`), filtered natively, or a `RegExp` tested against each entry's `fileName`. CASC find data normalizes file names to lowercase, so case-insensitive regexes (`/i`) are usually what you want.
+
+##### `files(pattern?: FilePattern, listFile?: string): IterableIterator<CascFindData>`
+Lazily iterates matching files (default: all files). Every iteration owns its own native find handle, so iterations can nest or interleave; the handle is released on exhaustion, `break`, or throw.
 
 **Parameters:**
-- `mask`: File mask pattern (e.g., `*.xml`, `Interface\\*`)
-- `listFile`: Optional list file path
-
-**Returns:** Find data object or `null` if no files found
+- `pattern`: Mask string or RegExp (default: `'*'`)
+- `listFile`: Optional external listfile used to resolve file names
 
 **Example:**
 ```typescript
-const findData = storage.findFirstFile('*.xml');
-if (findData) {
-  console.log(`Found: ${findData.fileName}`);
+for (const entry of storage.files('*.xml')) {
+  console.log(entry.fileName, entry.fileSize);
+}
+
+for (const entry of storage.files(/\.stormmap$/i)) {
+  if (entry.fileSize > 1_000_000) break; // the find handle is released
 }
 ```
 
-##### `findNextFile(): CascFindData | null`
-Finds the next file in the search.
-
-**Returns:** Find data object or `null` if no more files
+##### `listFiles(pattern?: FilePattern, listFile?: string): CascFindData[]`
+Every file matching a pattern, as an array.
 
 **Example:**
 ```typescript
-let nextFile = storage.findNextFile();
-while (nextFile) {
-  console.log(`Found: ${nextFile.fileName}`);
-  nextFile = storage.findNextFile();
-}
-```
-
-##### `findClose(): boolean`
-Closes the current find operation.
-
-**Returns:** `true` if closed successfully
-
-**Example:**
-```typescript
-storage.findClose();
-```
-
-##### `findAllFiles(mask?: string, listFile?: string): CascFindData[]`
-Finds all files matching a mask, returning an array. Wraps the stateful `findFirstFile`/`findNextFile`/`findClose` loop so you don't have to write it yourself.
-
-**Example:**
-```typescript
-const allFiles = storage.findAllFiles();
-const xmlFiles = storage.findAllFiles('*.xml');
+const allFiles = storage.listFiles();
+const xmlFiles = storage.listFiles('*.xml');
+const maps = storage.listFiles(/\.stormmap$/i).map(f => f.fileName);
 console.log(`Found ${xmlFiles.length}/${allFiles.length} files`);
 ```
 
-##### `findFilesMatching(pattern: RegExp, listFile?: string): CascFindData[]`
-Finds all files whose `fileName` matches a regular expression. Enumerates the whole storage and filters client-side — for simple wildcard patterns, prefer `findAllFiles(mask)`, which filters natively.
+##### `[Symbol.iterator](): IterableIterator<CascFindData>`
+Iterating a `Storage` yields every file in it (same as `files()`).
 
-**Example:**
 ```typescript
-const maps = storage.findFilesMatching(/\.stormmap$/i);
-console.log(`Found ${maps.length} files matching pattern`);
+for (const entry of storage) console.log(entry.fileName);
 ```
+
+The upstream single-cursor `CascFindFirstFile` / `CascFindNextFile` / `CascFindClose` trio is not part of the wrapper; it remains available on the low-level `CascStorageBinding` (see [Direct Binding Access](#direct-binding-access)).
 
 #### Encryption Key Management
 
@@ -689,12 +699,13 @@ const content = file.readAll();
 console.log(content.toString());
 ```
 
+##### `readAllAsync(): Promise<Buffer>`
+Like `readAll()`, but the read runs on a worker thread. Other calls on this file (including `close()`) throw until it settles.
+
 #### File Information
 
 ##### `getSize(): number`
-Gets the file size in bytes (32-bit).
-
-**Returns:** File size as a 32-bit number
+Gets the file size in bytes (64-bit).
 
 **Example:**
 ```typescript
@@ -702,30 +713,23 @@ const size = file.getSize();
 console.log(`File size: ${size} bytes`);
 ```
 
-##### `getSize64(): number`
-Gets the file size in bytes (64-bit).
-
-**Returns:** File size as a 64-bit number
-
-**Example:**
-```typescript
-const size = file.getSize64();
-```
-
-##### `getFileInfo(infoClass: number): CascFileInfoResult`
-Gets detailed file information.
+##### `getFileInfo(infoClass: CascFileInfoClass): CascFileInfoResult`
+Gets detailed file information (`CascGetFileInfo`).
 
 **Parameters:**
-- `infoClass`: The type of information to retrieve
+- `infoClass`: The type of information to retrieve, e.g. `CascFileInfoClass.FullInfo`
 
 **Returns:** File information result object
+
+```typescript
+import { CascFileInfoClass } from '@jamiephan/casclib';
+const { contentSize, encodedSize } = file.getFileInfo(CascFileInfoClass.FullInfo);
+```
 
 #### File Position
 
 ##### `getPosition(): number`
-Gets the current file position (32-bit).
-
-**Returns:** Current position in bytes
+Gets the current read position in bytes (64-bit).
 
 **Example:**
 ```typescript
@@ -733,37 +737,22 @@ const pos = file.getPosition();
 console.log(`Current position: ${pos}`);
 ```
 
-##### `getPosition64(): number`
-Gets the current file position (64-bit).
-
-**Returns:** Current position in bytes
-
-##### `setPosition(position: number): number`
-Sets the file position (32-bit).
+##### `setPosition(position: number, moveMethod?: number): number`
+Moves the read position (64-bit).
 
 **Parameters:**
-- `position`: New position in bytes
+- `position`: Offset in bytes
+- `moveMethod`: `FILE_BEGIN` (default), `FILE_CURRENT`, or `FILE_END`
 
 **Returns:** The new position
 
 **Example:**
 ```typescript
-file.setPosition(0); // Reset to beginning
-file.setPosition(100); // Jump to byte 100
-```
-
-##### `setPosition64(position: number, moveMethod?: number): number`
-Sets the file position (64-bit) with move method.
-
-**Parameters:**
-- `position`: New position in bytes
-- `moveMethod`: Optional move method (FILE_BEGIN, FILE_CURRENT, FILE_END)
-
-**Returns:** The new position
-
-**Example:**
-```typescript
-file.setPosition64(0); // Reset to beginning
+import { FILE_CURRENT, FILE_END } from '@jamiephan/casclib';
+file.setPosition(0);               // Reset to beginning
+file.setPosition(100);             // Jump to byte 100
+file.setPosition(16, FILE_CURRENT); // Skip 16 bytes
+file.setPosition(0, FILE_END);     // Seek to the end
 ```
 
 #### File Operations
@@ -777,14 +766,17 @@ Sets file flags.
 **Returns:** `true` if set successfully
 
 ##### `close(): boolean`
-Closes the file and releases resources.
+Closes the file and releases resources. Throws if an async read is still pending.
 
-**Returns:** `true` if closed successfully, `false` otherwise
+**Returns:** `true` if it was open, `false` if it was already closed
 
 **Example:**
 ```typescript
 file.close();
 ```
+
+##### `[Symbol.dispose](): void`
+Calls `close()`, so `using file = storage.openFile(...)` closes it at the end of the block.
 
 ---
 
@@ -797,6 +789,18 @@ interface StorageOpenOptions {
 
 interface FileOpenOptions {
   flags?: number;
+}
+
+interface ReadFileOptions extends FileOpenOptions {
+  encoding?: BufferEncoding;
+}
+
+// CASC wildcard mask ('*.txt') or a RegExp tested against fileName
+type FilePattern = string | RegExp;
+
+interface ExtractResult {
+  extracted: string[]; // storage names written to disk
+  failed: string[];    // unsafe names, or files that failed to read/write
 }
 
 interface CascOpenStorageExOptions {
@@ -1004,7 +1008,7 @@ The low-level bindings use **exact names from CascLib.h**:
 
 The high-level wrapper simplifies these names:
 - Binding: `CascOpenStorageEx` → Wrapper: `openEx()`
-- Binding: `CascGetFileSize64` → Wrapper: `getSize64()`
+- Binding: `CascGetFileSize64` → Wrapper: `getSize()` (the wrapper is always 64-bit)
 
 See [BINDING_NAMING_CONVENTION.md](BINDING_NAMING_CONVENTION.md) for complete details.
 
@@ -1012,27 +1016,26 @@ See [BINDING_NAMING_CONVENTION.md](BINDING_NAMING_CONVENTION.md) for complete de
 
 1. **Use `readAll()` for small files**: More efficient than multiple `read()` calls
 2. **Use `read(size)` for large files**: Better memory management for streaming
-3. **Close files and storage**: Always close resources when done to prevent memory leaks
+3. **Close files and storage**: Always close resources when done (`try/finally` or `using`) to prevent leaks
 4. **Online storage caching**: First access downloads data to temp directory for better subsequent performance
 
 ## Error Handling
 
-All methods that can fail will throw exceptions. Always use try-catch blocks:
+Every wrapper method that can fail throws a `CascError` (async methods reject with one), carrying the numeric CascLib `code` and its symbolic `codeName`:
 
 ```typescript
+import { Storage, CascError, CascErrorCode } from '@jamiephan/casclib';
+
 try {
-  const storage = new Storage();
-  storage.open('/path/to/storage');
-  
-  if (storage.fileExists('some-file.txt')) {
-    const file = storage.openFile('some-file.txt');
-    const content = file.readAll();
-    file.close();
-  }
-  
-  storage.close();
+  using storage = Storage.open('/path/to/storage');
+  const content = storage.readFile('some-file.txt', 'utf-8');
+  console.log(content);
 } catch (error) {
-  console.error('Error processing storage:', error);
+  if (error instanceof CascError && error.code === CascErrorCode.FileNotFound) {
+    console.error('Missing storage or file:', error.codeName);
+  } else {
+    throw error;
+  }
 }
 ```
 

@@ -1,5 +1,5 @@
-import { describe, it, test, expect, beforeAll, afterAll } from 'vitest';
-import { Archive, File, withArchive, SErrGetLastError, SErrSetLastError } from "../lib";
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Archive, StormError, SErrGetLastError, SErrSetLastError } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -50,8 +50,7 @@ describe("StormMap Basic Open/Close Tests", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     const result = archive.close();
     expect(result).toBe(true);
   });
@@ -62,8 +61,7 @@ describe("StormMap Basic Open/Close Tests", () => {
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     const result = archive.close();
     expect(result).toBe(true);
   });
@@ -76,8 +74,7 @@ describe("AlteracPass20260219.stormmap - MapScript.galaxy", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     expect(archive.hasFile("MapScript.galaxy")).toBe(true);
     archive.close();
   });
@@ -88,8 +85,7 @@ describe("AlteracPass20260219.stormmap - MapScript.galaxy", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     const file = archive.openFile("MapScript.galaxy");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("Alterac Pass");
@@ -103,8 +99,7 @@ describe("AlteracPass20260219.stormmap - MapScript.galaxy", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     const file = archive.openFile("MapScript.galaxy");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("InitMap");
@@ -120,8 +115,7 @@ describe("AlteracPass20260219.stormmap - GameStrings.txt", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     expect(archive.hasFile("enUS.StormData\\LocalizedData\\GameStrings.txt")).toBe(true);
     archive.close();
   });
@@ -132,8 +126,7 @@ describe("AlteracPass20260219.stormmap - GameStrings.txt", () => {
     const alteracPassCopy = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, alteracPassCopy);
     
-    const archive = new Archive();
-    archive.open(alteracPassCopy);
+    const archive = Archive.open(alteracPassCopy);
     const file = archive.openFile("enUS.StormData\\LocalizedData\\GameStrings.txt");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("DocInfo/Name=Alterac Pass");
@@ -149,8 +142,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - mapscript.galaxy", () =>
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     expect(archive.hasFile("mapscript.galaxy")).toBe(true);
     archive.close();
   });
@@ -161,8 +153,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - mapscript.galaxy", () =>
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     const file = archive.openFile("mapscript.galaxy");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("Tutorial Map Mechanics");
@@ -176,8 +167,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - mapscript.galaxy", () =>
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     const file = archive.openFile("mapscript.galaxy");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("InitMap");
@@ -193,8 +183,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - gamestrings.txt", () => 
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     expect(archive.hasFile("enus.stormdata\\localizeddata\\gamestrings.txt")).toBe(true);
     archive.close();
   });
@@ -205,8 +194,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - gamestrings.txt", () => 
     const tutorialMapCopy = path.join(testDir, "Tutorial.stormmap");
     fs.copyFileSync(tutorialMap, tutorialMapCopy);
     
-    const archive = new Archive();
-    archive.open(tutorialMapCopy);
+    const archive = Archive.open(tutorialMapCopy);
     const file = archive.openFile("enus.stormdata\\localizeddata\\gamestrings.txt");
     const content = file.readAll().toString("utf-8");
     expect(content).toContain("DocInfo/Name=Tutorial Map Mechanics");
@@ -223,8 +211,7 @@ describe("StormMap File Operations - Add, Remove, Rename", () => {
     const sourceFile = path.join(testDir, "source.txt");
     createTestFile(sourceFile, "Test content for file operations");
     
-    const archive = new Archive();
-    archive.create(testArchivePath);
+    const archive = Archive.create(testArchivePath);
     
     const result = archive.addFile(sourceFile, "test.txt");
     expect(result).toBe(true);
@@ -240,8 +227,7 @@ describe("StormMap File Operations - Add, Remove, Rename", () => {
     const sourceFile = path.join(testDir, "source.txt");
     createTestFile(sourceFile, "Test content for file operations");
     
-    const archive = new Archive();
-    archive.create(testArchivePath);
+    const archive = Archive.create(testArchivePath);
     archive.addFile(sourceFile, "test.txt");
     expect(archive.hasFile("test.txt")).toBe(true);
     
@@ -259,8 +245,7 @@ describe("StormMap File Operations - Add, Remove, Rename", () => {
     const sourceFile = path.join(testDir, "source.txt");
     createTestFile(sourceFile, "Test content for file operations");
     
-    const archive = new Archive();
-    archive.create(testArchivePath);
+    const archive = Archive.create(testArchivePath);
     archive.addFile(sourceFile, "old-name.txt");
     expect(archive.hasFile("old-name.txt")).toBe(true);
     
@@ -279,8 +264,7 @@ describe("StormMap File Count Operations", () => {
     ensureDir(testDir);
     const testArchivePath = path.join(testDir, "test-count.stormmap");
     
-    const archive = new Archive();
-    archive.create(testArchivePath, { maxFileCount: 100 });
+    const archive = Archive.create(testArchivePath, { maxFileCount: 100 });
     
     const initialMax = archive.getMaxFileCount();
     expect(initialMax).toBeGreaterThan(0);
@@ -305,8 +289,7 @@ describe("StormMap File Count Operations", () => {
     createTestFile(sourceFile2, "Content 2");
     createTestFile(sourceFile3, "Content 3");
     
-    const archive = new Archive();
-    archive.create(testArchivePath);
+    const archive = Archive.create(testArchivePath);
     
     archive.addFile(sourceFile1, "file1.txt");
     archive.addFile(sourceFile2, "file2.txt");
@@ -329,8 +312,7 @@ describe("AlteracPass20260219.stormmap - Modify Operations", () => {
     fs.copyFileSync(alteracPassMap, testArchivePath);
     createTestFile(newFile, "New test file content");
     
-    const archive = new Archive();
-    archive.open(testArchivePath);
+    const archive = Archive.open(testArchivePath);
     
     const result = archive.addFile(newFile, "CustomData/test.txt");
     expect(result).toBe(true);
@@ -346,8 +328,7 @@ describe("AlteracPass20260219.stormmap - Modify Operations", () => {
     const testArchivePath = path.join(testDir, "AlteracPass-copy.stormmap");
     fs.copyFileSync(alteracPassMap, testArchivePath);
     
-    const archive = new Archive();
-    archive.open(testArchivePath);
+    const archive = Archive.open(testArchivePath);
     
     // Extract a file
     const extractPath = path.join(testDir, "extracted.galaxy");
@@ -376,8 +357,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - Modify Operations", () =
     fs.copyFileSync(tutorialMap, testArchivePath);
     createTestFile(newFile, "New tutorial file content");
     
-    const archive = new Archive();
-    archive.open(testArchivePath);
+    const archive = Archive.open(testArchivePath);
     
     const result = archive.addFile(newFile, "customdata/test.txt");
     expect(result).toBe(true);
@@ -395,8 +375,7 @@ describe("ManualTutorialMapMechanics20260219.stormmap - Modify Operations", () =
     fs.copyFileSync(tutorialMap, testArchivePath);
     createTestFile(newFile, "New tutorial file content");
     
-    const archive = new Archive();
-    archive.open(testArchivePath);
+    const archive = Archive.open(testArchivePath);
     
     // Add a test file first
     archive.addFile(newFile, "original.txt");
@@ -414,18 +393,16 @@ describe("ManualTutorialMapMechanics20260219.stormmap - Modify Operations", () =
   });
 });
 
-describe("Archive.fileExists (alias for hasFile)", () => {
+describe("Archive.hasFile on a stormmap", () => {
   it("returns true for existing file", () => {
     const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "fileExists-true");
     ensureDir(testDir);
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     try {
-      expect(archive.fileExists("MapScript.galaxy")).toBe(true);
-      expect(archive.fileExists("MapScript.galaxy")).toBe(archive.hasFile("MapScript.galaxy"));
+      expect(archive.hasFile("MapScript.galaxy")).toBe(true);
     } finally {
       archive.close();
     }
@@ -437,10 +414,9 @@ describe("Archive.fileExists (alias for hasFile)", () => {
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     try {
-      expect(archive.fileExists("does/not/exist.xyz")).toBe(false);
+      expect(archive.hasFile("does/not/exist.xyz")).toBe(false);
     } finally {
       archive.close();
     }
@@ -454,8 +430,7 @@ describe("Archive.readFile", () => {
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     try {
       const f = archive.openFile("MapScript.galaxy");
       const manual = f.readAll();
@@ -474,8 +449,7 @@ describe("Archive.readFile", () => {
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     try {
       expect(() => archive.readFile("nonexistent/file.txt")).toThrow();
       expect(archive.hasFile("MapScript.galaxy")).toBe(true);
@@ -485,52 +459,52 @@ describe("Archive.readFile", () => {
   });
 });
 
-describe("withArchive", () => {
-  it("invokes callback and returns its value", () => {
-    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "withArchive-return");
+describe("Scoped archive lifetime (using / try-finally)", () => {
+  it("a using block yields its value and the archive is usable inside it", () => {
+    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "using-return");
     ensureDir(testDir);
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const result = withArchive(a => {
-      a.open(dst);
-      const f = a.openFile("MapScript.galaxy");
-      const content = f.readAll().toString("utf-8");
-      f.close();
-      return content;
-    });
+    const read = (): string => {
+      using a = Archive.open(dst);
+      using f = a.openFile("MapScript.galaxy");
+      return f.readAll().toString("utf-8");
+    };
+    const result = read();
     expect(typeof result).toBe("string");
     expect(result).toContain("Alterac Pass");
   });
 
-  it("closes archive after callback completes", () => {
-    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "withArchive-close");
+  it("closes the archive when the using block ends", () => {
+    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "using-close");
     ensureDir(testDir);
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
     let captured: Archive | null = null;
-    withArchive(a => {
-      a.open(dst);
+    {
+      using a = Archive.open(dst);
       captured = a;
-    });
+    }
     expect(captured).not.toBeNull();
+    expect(captured!.isOpen).toBe(false);
     expect(() => captured!.hasFile("anything")).toThrow(/not open/i);
   });
 
-  it("closes archive even when callback throws", () => {
-    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "withArchive-throw");
+  it("closes the archive even when the block throws", () => {
+    const testDir = path.join(os.tmpdir(), "STORMLIB_TEST", "stormmap", "using-throw");
     ensureDir(testDir);
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
     let captured: Archive | null = null;
     const sentinel = new Error("boom");
-    expect(() => withArchive(a => {
-      a.open(dst);
+    expect(() => {
+      using a = Archive.open(dst);
       captured = a;
       throw sentinel;
-    })).toThrow(sentinel);
+    }).toThrow(sentinel);
     expect(captured).not.toBeNull();
     expect(() => captured!.hasFile("anything")).toThrow(/not open/i);
   });
@@ -547,8 +521,7 @@ describe("Symbol.dispose", () => {
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     expect(archive.hasFile("MapScript.galaxy")).toBe(true);
     (archive as any)[(Symbol as any).dispose]();
     expect(() => archive.hasFile("MapScript.galaxy")).toThrow(/not open/i);
@@ -560,8 +533,7 @@ describe("Symbol.dispose", () => {
     const dst = path.join(testDir, "AlteracPass.stormmap");
     fs.copyFileSync(alteracPassMap, dst);
 
-    const archive = new Archive();
-    archive.open(dst);
+    const archive = Archive.open(dst);
     try {
       const f = archive.openFile("MapScript.galaxy");
       expect(f.readAll().length).toBeGreaterThan(0);
@@ -583,8 +555,7 @@ describe("SErrGetLastError / SErrSetLastError", () => {
 
   it("reports a non-zero code after a failed open", () => {
     SErrSetLastError(0);
-    const archive = new Archive();
-    expect(() => archive.open("/definitely/not/a/real/path.mpq")).toThrow();
+    expect(() => Archive.open("/definitely/not/a/real/path.mpq")).toThrow(StormError);
     expect(SErrGetLastError()).not.toBe(0);
   });
 });

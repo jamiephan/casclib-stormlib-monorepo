@@ -1,7 +1,7 @@
 import { MPQFile } from './bindings';
 import { invoke, invokeAsync } from './errors';
-import { kDispose } from './dispose';
 import { Archive } from './archive';
+import { MPQ_COMPRESSION_ZLIB } from './constants';
 
 /**
  * StormLib File wrapper class
@@ -19,12 +19,11 @@ export class File {
   }
 
   /**
-   * Read data from the file at the current position
-   * @param bytesToRead - Number of bytes to read (default: 4096)
-   * @returns Buffer containing the read data
+   * Read up to `bytesToRead` bytes from the current position.
+   * Returns a shorter (possibly empty) Buffer at end of file.
    */
-  read(bytesToRead?: number): Buffer {
-    return invoke(() => this.file.SFileReadFile(bytesToRead || 4096));
+  read(bytesToRead = 4096): Buffer {
+    return invoke(() => this.file.SFileReadFile(bytesToRead));
   }
 
   /**
@@ -39,10 +38,10 @@ export class File {
    * Read all data from the file without blocking the event loop.
    * The read (and decompression) runs on a libuv worker thread.
    *
-   * Do not perform other operations on this file while the read is pending.
+   * Other calls on this file (including `close()`) throw until it settles.
    */
   readAllAsync(): Promise<Buffer> {
-    return invokeAsync(this.file.readAllAsync());
+    return invokeAsync(() => this.file.readAllAsync());
   }
 
   /**
@@ -71,21 +70,20 @@ export class File {
   }
 
   /**
-   * Close the file
-   * @returns true if closed successfully
+   * Close the file. Throws if an async read is still pending.
+   * @returns false if it was already closed
    */
   close(): boolean {
-    return this.file.SFileCloseFile();
+    return invoke(() => this.file.SFileCloseFile());
   }
 
   /**
-   * Write data to the file
-   * @param data - Buffer containing data to write
-   * @param compression - Compression method (default: ZLIB)
+   * Append data to a file created with `Archive.createFile()`.
+   * @param compression - MPQ_COMPRESSION_* (default: MPQ_COMPRESSION_ZLIB)
    * @returns true if successful
    */
-  write(data: Buffer, compression?: number): boolean {
-    return invoke(() => this.file.SFileWriteFile(data, compression || 0x02)); // MPQ_COMPRESSION_ZLIB
+  write(data: Buffer, compression: number = MPQ_COMPRESSION_ZLIB): boolean {
+    return invoke(() => this.file.SFileWriteFile(data, compression));
   }
 
   /**
@@ -136,10 +134,7 @@ export class File {
     return new Archive(archive);
   }
 
-  /**
-   * Symbol.dispose support for `using` blocks (TS 5.2+).
-   */
-  [kDispose](): void {
+  [Symbol.dispose](): void {
     this.close();
   }
 }

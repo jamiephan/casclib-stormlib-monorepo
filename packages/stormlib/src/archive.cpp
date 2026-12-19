@@ -1,133 +1,89 @@
 #include "archive.h"
 #include "file.h"
 #include "errors.h"
+#include "native_handle.h"
 #include <string>
 
 Napi::FunctionReference MpqArchive::constructor;
 
-// Opens an MPQ archive off the event loop. The receiver reference keeps the
-// JS Archive object alive while the worker runs.
-class OpenArchiveWorker : public Napi::AsyncWorker {
+// Opens an MPQ archive off the event loop.
+class OpenArchiveWorker : public PromiseWorker {
 public:
   OpenArchiveWorker(Napi::Env env, Napi::Object receiver, MpqArchive* archive,
                     std::string path, DWORD flags)
-    : Napi::AsyncWorker(env, "stormlib:openAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
-      archive(archive), path(std::move(path)), flags(flags),
-      hMpq(nullptr), errorCode(0) {}
+    : PromiseWorker(env, "stormlib:openAsync", receiver, archive->pendingOps),
+      archive(archive), path(std::move(path)), flags(flags), hMpq(nullptr) {}
 
   void Execute() override {
     if (!SFileOpenArchive(path.c_str(), 0, flags, &hMpq)) {
-      errorCode = SErrGetLastError();
-      SetError("Failed to open MPQ archive: " + path);
+      Fail("Failed to open MPQ archive: " + path);
     }
   }
 
-  void OnOK() override {
+  Napi::Value Result() override {
     archive->hMpq = hMpq;
     archive->isOpen = true;
-    deferred.Resolve(Napi::Boolean::New(Env(), true));
+    return Napi::Boolean::New(Env(), true);
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (StormError=" + std::to_string(errorCode) +
-                          " " + StormErrorName(errorCode) + ")";
-    deferred.Reject(MakeStormError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
   MpqArchive* archive;
   std::string path;
   DWORD flags;
   HANDLE hMpq;
-  DWORD errorCode;
 };
 
 // Opens a nested MPQ archive (one stored as a file inside another MPQ) off
-// the event loop. The resulting handle is independently owned by the new
-// Archive object returned in OnOK.
-class OpenFileArchiveWorker : public Napi::AsyncWorker {
+// the event loop. The parent archive is busy while this runs; the resulting
+// handle is independently owned by the new Archive object.
+class OpenFileArchiveWorker : public PromiseWorker {
 public:
-  OpenFileArchiveWorker(Napi::Env env, Napi::Object receiver, HANDLE hParentMpq,
+  OpenFileArchiveWorker(Napi::Env env, Napi::Object receiver, MpqArchive* parent,
                         std::string fileName, DWORD priority, DWORD flags)
-    : Napi::AsyncWorker(env, "stormlib:openFileArchiveAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
-      hParentMpq(hParentMpq), fileName(std::move(fileName)),
-      priority(priority), flags(flags), hMpq(nullptr), errorCode(0) {}
+    : PromiseWorker(env, "stormlib:openFileArchiveAsync", receiver, parent->pendingOps),
+      hParentMpq(parent->hMpq), fileName(std::move(fileName)),
+      priority(priority), flags(flags), hMpq(nullptr) {}
 
   void Execute() override {
     if (!SFileOpenFileArchive(hParentMpq, fileName.c_str(), priority, flags, &hMpq)) {
-      errorCode = SErrGetLastError();
-      SetError("Failed to open nested MPQ archive: " + fileName);
+      Fail("Failed to open nested MPQ archive: " + fileName);
     }
   }
 
-  void OnOK() override {
-    deferred.Resolve(MpqArchive::NewInstance(Env(), hMpq, true));
+  Napi::Value Result() override {
+    return MpqArchive::NewInstance(Env(), hMpq, true);
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (StormError=" + std::to_string(errorCode) +
-                          " " + StormErrorName(errorCode) + ")";
-    deferred.Reject(MakeStormError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
   HANDLE hParentMpq;
   std::string fileName;
   DWORD priority;
   DWORD flags;
   HANDLE hMpq;
-  DWORD errorCode;
 };
 
 // Extracts a file from the archive to disk off the event loop.
-class ExtractFileWorker : public Napi::AsyncWorker {
+class ExtractFileWorker : public PromiseWorker {
 public:
   ExtractFileWorker(Napi::Env env, Napi::Object receiver, MpqArchive* archive,
                     std::string source, std::string dest)
-    : Napi::AsyncWorker(env, "stormlib:extractFileAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
-      archive(archive), source(std::move(source)), dest(std::move(dest)),
-      errorCode(0) {}
+    : PromiseWorker(env, "stormlib:extractFileAsync", receiver, archive->pendingOps),
+      hMpq(archive->hMpq), source(std::move(source)), dest(std::move(dest)) {}
 
   void Execute() override {
-    if (!SFileExtractFile(archive->hMpq, source.c_str(), dest.c_str(), 0)) {
-      errorCode = SErrGetLastError();
-      SetError("Failed to extract file: " + source);
+    if (!SFileExtractFile(hMpq, source.c_str(), dest.c_str(), 0)) {
+      Fail("Failed to extract file: " + source);
     }
   }
 
-  void OnOK() override {
-    deferred.Resolve(Napi::Boolean::New(Env(), true));
+  Napi::Value Result() override {
+    return Napi::Boolean::New(Env(), true);
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (StormError=" + std::to_string(errorCode) +
-                          " " + StormErrorName(errorCode) + ")";
-    deferred.Reject(MakeStormError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
-  MpqArchive* archive;
+  HANDLE hMpq;
   std::string source;
   std::string dest;
-  DWORD errorCode;
 };
 
 Napi::Object MpqArchive::Init(Napi::Env env, Napi::Object exports) {
@@ -215,6 +171,7 @@ Napi::Value MpqArchive::Open(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
+  if (!RequireIdle(env, pendingOps, "Archive")) return env.Null();
   if (isOpen) {
     Napi::Error::New(env, "Archive is already open")
       .ThrowAsJavaScriptException();
@@ -246,6 +203,7 @@ Napi::Value MpqArchive::OpenAsync(const Napi::CallbackInfo& info) {
     return env.Undefined();
   }
 
+  if (!RequireIdle(env, pendingOps, "Archive")) return env.Undefined();
   if (isOpen) {
     Napi::Error::New(env, "Archive is already open")
       .ThrowAsJavaScriptException();
@@ -258,11 +216,8 @@ Napi::Value MpqArchive::OpenAsync(const Napi::CallbackInfo& info) {
     flags = info[1].As<Napi::Number>().Uint32Value();
   }
 
-  auto* worker = new OpenArchiveWorker(env, info.This().As<Napi::Object>(), this,
-                                       std::move(path), flags);
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new OpenArchiveWorker(env, info.This().As<Napi::Object>(), this,
+                                std::move(path), flags))->Start();
 }
 
 Napi::Value MpqArchive::Create(const Napi::CallbackInfo& info) {
@@ -274,6 +229,7 @@ Napi::Value MpqArchive::Create(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
+  if (!RequireIdle(env, pendingOps, "Archive")) return env.Null();
   if (isOpen) {
     Napi::Error::New(env, "Archive is already open")
       .ThrowAsJavaScriptException();
@@ -304,6 +260,8 @@ Napi::Value MpqArchive::Create(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::Close(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
+  if (!RequireIdle(env, pendingOps, "Archive")) return env.Null();
+
   if (!isOpen) {
     return Napi::Boolean::New(env, false);
   }
@@ -320,11 +278,7 @@ Napi::Value MpqArchive::Close(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -353,11 +307,7 @@ Napi::Value MpqArchive::OpenFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenFileArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -390,11 +340,7 @@ Napi::Value MpqArchive::OpenFileArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenFileArchiveAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Undefined();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -414,21 +360,14 @@ Napi::Value MpqArchive::OpenFileArchiveAsync(const Napi::CallbackInfo& info) {
     flags = info[2].As<Napi::Number>().Uint32Value();
   }
 
-  auto* worker = new OpenFileArchiveWorker(env, info.This().As<Napi::Object>(), hMpq,
-                                           std::move(fileName), priority, flags);
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new OpenFileArchiveWorker(env, info.This().As<Napi::Object>(), this,
+                                    std::move(fileName), priority, flags))->Start();
 }
 
 Napi::Value MpqArchive::HasFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -445,11 +384,7 @@ Napi::Value MpqArchive::HasFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::ExtractFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source and destination paths")
@@ -471,11 +406,7 @@ Napi::Value MpqArchive::ExtractFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::ExtractFileAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Undefined();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source and destination paths")
@@ -486,21 +417,14 @@ Napi::Value MpqArchive::ExtractFileAsync(const Napi::CallbackInfo& info) {
   std::string source = info[0].As<Napi::String>().Utf8Value();
   std::string dest = info[1].As<Napi::String>().Utf8Value();
 
-  auto* worker = new ExtractFileWorker(env, info.This().As<Napi::Object>(), this,
-                                       std::move(source), std::move(dest));
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new ExtractFileWorker(env, info.This().As<Napi::Object>(), this,
+                                std::move(source), std::move(dest)))->Start();
 }
 
 Napi::Value MpqArchive::AddFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -527,11 +451,7 @@ Napi::Value MpqArchive::AddFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::RemoveFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -552,11 +472,7 @@ Napi::Value MpqArchive::RemoveFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::RenameFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected old and new filenames")
@@ -578,11 +494,7 @@ Napi::Value MpqArchive::RenameFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::Compact(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (!SFileCompactArchive(hMpq, nullptr, 0)) {
     ThrowStormError(env, "Failed to compact archive");
@@ -595,11 +507,7 @@ Napi::Value MpqArchive::Compact(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetMaxFileCount(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   DWORD maxFileCount = 0;
   SFileGetFileInfo(hMpq, SFileMpqHashTableSize, &maxFileCount, sizeof(maxFileCount), nullptr);
@@ -610,11 +518,7 @@ Napi::Value MpqArchive::GetMaxFileCount(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::Flush(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (!SFileFlushArchive(hMpq)) {
     ThrowStormError(env, "Failed to flush archive");
@@ -627,11 +531,7 @@ Napi::Value MpqArchive::Flush(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SetMaxFileCount(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected max file count as first argument")
@@ -652,11 +552,7 @@ Napi::Value MpqArchive::SetMaxFileCount(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   DWORD attributes = SFileGetAttributes(hMpq);
   return Napi::Number::New(env, attributes);
@@ -665,11 +561,7 @@ Napi::Value MpqArchive::GetAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SetAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected attributes flags as first argument")
@@ -690,11 +582,7 @@ Napi::Value MpqArchive::SetAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::AddFileEx(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -731,11 +619,7 @@ Napi::Value MpqArchive::AddFileEx(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::VerifyFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -757,11 +641,7 @@ Napi::Value MpqArchive::VerifyFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::VerifyArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   DWORD result = SFileVerifyArchive(hMpq);
   return Napi::Number::New(env, result);
@@ -790,11 +670,7 @@ Napi::Value MpqArchive::SetLocale(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SignArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   DWORD signatureType = 0; // Default signature type
   if (info.Length() > 0 && info[0].IsNumber()) {
@@ -812,11 +688,7 @@ Napi::Value MpqArchive::SignArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetFileChecksums(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -842,11 +714,7 @@ Napi::Value MpqArchive::GetFileChecksums(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::AddListFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected listfile path as first argument")
@@ -863,11 +731,7 @@ Napi::Value MpqArchive::AddListFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenPatchArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected patch archive path as first argument")
@@ -900,11 +764,7 @@ Napi::Value MpqArchive::OpenPatchArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::IsPatchedArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   bool isPatched = SFileIsPatchedArchive(hMpq);
   return Napi::Boolean::New(env, isPatched);
@@ -913,11 +773,7 @@ Napi::Value MpqArchive::IsPatchedArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::FindFirstFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   std::string mask = "*";
   if (info.Length() > 0 && info[0].IsString()) {
@@ -957,11 +813,7 @@ Napi::Value MpqArchive::FindFirstFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::EnumLocales(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -996,11 +848,7 @@ Napi::Value MpqArchive::EnumLocales(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::CreateFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 3 || !info[0].IsString() || !info[1].IsNumber() || !info[2].IsNumber()) {
     Napi::TypeError::New(env, "Expected filename, file time, and file size")
@@ -1036,11 +884,7 @@ Napi::Value MpqArchive::CreateFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::AddWave(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -1072,11 +916,7 @@ Napi::Value MpqArchive::AddWave(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::UpdateFileAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -1097,11 +937,7 @@ Napi::Value MpqArchive::UpdateFileAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hMpq) {
-    Napi::Error::New(env, "Archive is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")

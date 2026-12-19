@@ -33,6 +33,7 @@ private:
   // Member variables
   HANDLE hFile;
   bool isOpen;
+  int pendingOps = 0;  // async workers currently using hFile (see native_handle.h)
 };
 
 #endif // STORMLIB_FILE_H

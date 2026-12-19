@@ -1,52 +1,51 @@
 #include "file.h"
 #include "archive.h"
 #include "errors.h"
+#include "native_handle.h"
 #include <vector>
 
 Napi::FunctionReference MpqFile::constructor;
 
+// Reads the whole file into `buffer`. Shared by the sync readFileAll() and the
+// async worker so both paths behave identically. An empty or unsized file
+// yields an empty buffer. Returns false on a read error (SErrGetLastError()
+// holds the code).
+static bool ReadWholeFile(HANDLE hFile, std::vector<uint8_t>& buffer) {
+  DWORD fileSize = SFileGetFileSize(hFile, nullptr);
+  buffer.clear();
+  if (fileSize == 0 || fileSize == SFILE_INVALID_SIZE) {
+    return true;
+  }
+  buffer.resize(fileSize);
+  DWORD bytesRead = 0;
+  if (!SFileReadFile(hFile, buffer.data(), fileSize, &bytesRead, nullptr)) {
+    return false;
+  }
+  buffer.resize(bytesRead);
+  return true;
+}
+
 // Reads the remaining file contents on a worker thread so large or highly
-// compressed files do not block the event loop. The receiver keeps the JS
-// File object (and thus the native handle) alive while the worker runs.
-class MpqReadAllWorker : public Napi::AsyncWorker {
+// compressed files do not block the event loop.
+class MpqReadAllWorker : public PromiseWorker {
 public:
   MpqReadAllWorker(Napi::Env env, Napi::Object receiver, MpqFile* file)
-    : Napi::AsyncWorker(env, "stormlib:readAllAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
-      file(file), bytesRead(0), errorCode(0) {}
+    : PromiseWorker(env, "stormlib:readAllAsync", receiver, file->pendingOps),
+      hFile(file->hFile) {}
 
   void Execute() override {
-    DWORD fileSize = SFileGetFileSize(file->hFile, nullptr);
-    if (fileSize == 0 || fileSize == SFILE_INVALID_SIZE) {
-      return;
-    }
-    buffer.resize(fileSize);
-    if (!SFileReadFile(file->hFile, buffer.data(), fileSize, &bytesRead, nullptr)) {
-      errorCode = SErrGetLastError();
-      SetError("Failed to read file");
+    if (!ReadWholeFile(hFile, buffer)) {
+      Fail("Failed to read file");
     }
   }
 
-  void OnOK() override {
-    deferred.Resolve(Napi::Buffer<uint8_t>::Copy(Env(), buffer.data(), bytesRead));
+  Napi::Value Result() override {
+    return Napi::Buffer<uint8_t>::Copy(Env(), buffer.data(), buffer.size());
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (StormError=" + std::to_string(errorCode) +
-                          " " + StormErrorName(errorCode) + ")";
-    deferred.Reject(MakeStormError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
-  MpqFile* file;
+  HANDLE hFile;
   std::vector<uint8_t> buffer;
-  DWORD bytesRead;
-  DWORD errorCode;
 };
 
 Napi::Object MpqFile::Init(Napi::Env env, Napi::Object exports) {
@@ -99,11 +98,7 @@ MpqFile::~MpqFile() {
 Napi::Value MpqFile::Read(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   DWORD bytesToRead = 4096; // Default buffer size
   if (info.Length() > 0 && info[0].IsNumber()) {
@@ -124,52 +119,29 @@ Napi::Value MpqFile::Read(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::ReadAll(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
-  DWORD fileSize = SFileGetFileSize(hFile, nullptr);
-  
-  if (fileSize == 0 || fileSize == SFILE_INVALID_SIZE) {
-    return Napi::Buffer<uint8_t>::New(env, 0);
-  }
-
-  std::vector<uint8_t> buffer(fileSize);
-  DWORD bytesRead = 0;
-
-  if (!SFileReadFile(hFile, buffer.data(), fileSize, &bytesRead, nullptr)) {
+  std::vector<uint8_t> buffer;
+  if (!ReadWholeFile(hFile, buffer)) {
     ThrowStormError(env, "Failed to read file");
     return env.Null();
   }
 
-  return Napi::Buffer<uint8_t>::Copy(env, buffer.data(), bytesRead);
+  return Napi::Buffer<uint8_t>::Copy(env, buffer.data(), buffer.size());
 }
 
 Napi::Value MpqFile::ReadAllAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Undefined();
 
-  auto* worker = new MpqReadAllWorker(env, info.This().As<Napi::Object>(), this);
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new MpqReadAllWorker(env, info.This().As<Napi::Object>(), this))->Start();
 }
 
 Napi::Value MpqFile::GetSize(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   DWORD fileSize = SFileGetFileSize(hFile, nullptr);
   return Napi::Number::New(env, fileSize);
@@ -178,11 +150,7 @@ Napi::Value MpqFile::GetSize(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   LONG distanceToMove = 0;
   DWORD position = SFileSetFilePointer(hFile, distanceToMove, nullptr, FILE_CURRENT);
@@ -193,11 +161,7 @@ Napi::Value MpqFile::GetPosition(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::SetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected position as first argument")
@@ -213,6 +177,8 @@ Napi::Value MpqFile::SetPosition(const Napi::CallbackInfo& info) {
 
 Napi::Value MpqFile::Close(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
+
+  if (!RequireIdle(env, pendingOps, "File")) return env.Null();
 
   if (!isOpen) {
     return Napi::Boolean::New(env, false);
@@ -230,11 +196,7 @@ Napi::Value MpqFile::Close(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::Write(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsBuffer()) {
     Napi::TypeError::New(env, "Expected buffer as first argument")
@@ -260,11 +222,7 @@ Napi::Value MpqFile::Write(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::Finish(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (!SFileFinishFile(hFile)) {
     ThrowStormError(env, "Failed to finish file");
@@ -281,11 +239,7 @@ Napi::Value MpqFile::Finish(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileName(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   char filename[MAX_PATH];
   if (!SFileGetFileName(hFile, filename)) {
@@ -299,11 +253,7 @@ Napi::Value MpqFile::GetFileName(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::SetLocale(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected locale as first argument")
@@ -324,11 +274,7 @@ Napi::Value MpqFile::SetLocale(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")
@@ -359,11 +305,7 @@ Napi::Value MpqFile::GetFileInfo(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hFile) {
-    Napi::Error::New(env, "File is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
 
   HANDLE hMpq;
   if (!SFileGetFileArchive(hFile, &hMpq)) {

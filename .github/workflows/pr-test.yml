@@ -42,95 +42,16 @@ jobs:
                 - '.npmrc'
                 - '.gitmodules'
                 - 'tsconfig.json'
-                - 'scripts/**'
                 - '.github/workflows/pr-test.yml'
+                - '.github/workflows/build-test.yml'
             stormlib:
               - 'packages/stormlib/**'
               - *shared
 
   test:
-    name: Test ${{ matrix.package }} on ${{ matrix.os }}${{ matrix.libc == 'musl' && ' (musl)' || '' }}
     needs: changes
     if: needs.changes.outputs.packages != '[]'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest      # linux x64
-          - ubuntu-24.04-arm   # linux arm64
-          - windows-latest     # win32 x64
-          - windows-11-arm     # win32 arm64
-          - macos-15-intel     # darwin x64
-          - macos-15           # darwin arm64
-        package: ${{ fromJSON(needs.changes.outputs.packages) }}
-        libc: [glibc, musl]
-        exclude: # musl (Alpine) is Linux-only
-          - { os: windows-latest, libc: musl }
-          - { os: windows-11-arm, libc: musl }
-          - { os: macos-15-intel, libc: musl }
-          - { os: macos-15, libc: musl }
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      # Only the tested package's upstream submodule, shallow (CascLib alone is ~95 MB).
-      - name: Checkout upstream submodule
-        run: git submodule update --init --depth 1 packages/${{ matrix.package }}/thirdparty
-
-      # pnpm must be installed before setup-node so `cache: pnpm` can resolve the store path.
-      # Version is read from the `packageManager` field in package.json (single source of truth).
-      - name: Setup pnpm
-        if: matrix.libc == 'glibc'
-        uses: pnpm/action-setup@v6
-
-      - name: Setup Node.js
-        if: matrix.libc == 'glibc'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 26
-          cache: pnpm
-
-      # --ignore-scripts skips the workspace `install` scripts, so the other package's
-      # native addon isn't compiled; only the tested package is built below.
-      - name: Install dependencies
-        if: matrix.libc == 'glibc'
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Build package (native + TypeScript)
-        if: matrix.libc == 'glibc'
-        run: pnpm --filter @jamiephan/${{ matrix.package }} run rebuild
-
-      # Vitest strips types without checking them, so type-check the tests separately.
-      - name: Type-check tests
-        if: matrix.libc == 'glibc'
-        run: pnpm --filter @jamiephan/${{ matrix.package }} typecheck
-
-      - name: Run tests
-        if: matrix.libc == 'glibc'
-        run: pnpm --filter @jamiephan/${{ matrix.package }} test:coverage
-
-      # musl (Alpine): same steps inside the official Node Alpine image, as in release.yml
-      # (a `docker://` step, not a job `container:` — no arm64 musl Node for JS actions).
-      - name: Resolve pnpm version
-        if: matrix.libc == 'musl'
-        id: pm
-        run: echo "spec=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
-
-      - name: Build and test in Alpine
-        if: matrix.libc == 'musl'
-        uses: docker://node:26-alpine
-        env:
-          PNPM_SPEC: ${{ steps.pm.outputs.spec }}
-          PKG: '@jamiephan/${{ matrix.package }}'
-        with:
-          entrypoint: /bin/sh
-          args: >-
-            -c "apk add --no-cache build-base python3 &&
-            npm install -g $PNPM_SPEC &&
-            pnpm install --frozen-lockfile --ignore-scripts &&
-            pnpm --filter $PKG run rebuild &&
-            pnpm --filter $PKG typecheck &&
-            pnpm --filter $PKG test:coverage"
+    uses: ./.github/workflows/build-test.yml
+    with:
+      packages: ${{ needs.changes.outputs.packages }}
+      test-script: test:coverage

@@ -1,58 +1,46 @@
 #include "storage.h"
 #include "file.h"
+#include "find.h"
 #include "errors.h"
+#include "native_handle.h"
 #include <string>
 
 Napi::FunctionReference CascStorage::constructor;
 
 // Opens a local or online CASC storage off the event loop. Online storages
 // hit Blizzard's CDN and can block for minutes, so a worker thread is the
-// only acceptable place for that call. The receiver keeps the JS Storage
-// object alive while the worker runs.
-class OpenStorageWorker : public Napi::AsyncWorker {
+// only acceptable place for that call.
+class OpenStorageWorker : public PromiseWorker {
 public:
   OpenStorageWorker(Napi::Env env, Napi::Object receiver, CascStorage* storage,
                     std::string path, DWORD flags, bool online)
-    : Napi::AsyncWorker(env, online ? "casclib:openOnlineAsync" : "casclib:openAsync"),
-      deferred(Napi::Promise::Deferred::New(env)),
-      receiverRef(Napi::Persistent(receiver)),
+    : PromiseWorker(env, online ? "casclib:openOnlineAsync" : "casclib:openAsync",
+                    receiver, storage->pendingOps),
       storage(storage), path(std::move(path)), flags(flags), online(online),
-      hStorage(nullptr), errorCode(0) {}
+      hStorage(nullptr) {}
 
   void Execute() override {
     bool ok = online
       ? CascOpenOnlineStorage(path.c_str(), flags, &hStorage)
       : CascOpenStorage(path.c_str(), flags, &hStorage);
     if (!ok) {
-      errorCode = GetCascError();
-      SetError(std::string(online ? "Failed to open online CASC storage: "
-                                  : "Failed to open CASC storage: ") + path);
+      Fail(std::string(online ? "Failed to open online CASC storage: "
+                              : "Failed to open CASC storage: ") + path);
     }
   }
 
-  void OnOK() override {
+  Napi::Value Result() override {
     storage->hStorage = hStorage;
     storage->isOpen = true;
-    deferred.Resolve(Napi::Boolean::New(Env(), true));
+    return Napi::Boolean::New(Env(), true);
   }
-
-  void OnError(const Napi::Error& e) override {
-    std::string message = e.Message() + " (CascError=" + std::to_string(errorCode) +
-                          " " + CascErrorName(errorCode) + ")";
-    deferred.Reject(MakeCascError(Env(), message, errorCode).Value());
-  }
-
-  Napi::Promise Promise() { return deferred.Promise(); }
 
 private:
-  Napi::Promise::Deferred deferred;
-  Napi::ObjectReference receiverRef;
   CascStorage* storage;
   std::string path;
   DWORD flags;
   bool online;
   HANDLE hStorage;
-  DWORD errorCode;
 };
 
 Napi::Object CascStorage::Init(Napi::Env env, Napi::Object exports) {
@@ -72,6 +60,7 @@ Napi::Object CascStorage::Init(Napi::Env env, Napi::Object exports) {
     InstanceMethod("CascFindFirstFile", &CascStorage::FindFirstFile),
     InstanceMethod("CascFindNextFile", &CascStorage::FindNextFile),
     InstanceMethod("CascFindClose", &CascStorage::FindClose),
+    InstanceMethod("findFiles", &CascStorage::FindFiles),
     InstanceMethod("CascAddEncryptionKey", &CascStorage::AddEncryptionKey),
     InstanceMethod("CascAddStringEncryptionKey", &CascStorage::AddStringEncryptionKey),
     InstanceMethod("CascImportKeysFromString", &CascStorage::ImportKeysFromString),
@@ -99,11 +88,7 @@ CascStorage::CascStorage(const Napi::CallbackInfo& info)
 }
 
 CascStorage::~CascStorage() {
-  if (isFindOpen && hFind) {
-    CascFindClose(hFind);
-    hFind = nullptr;
-    isFindOpen = false;
-  }
+  CloseLegacyFind();
   if (isOpen && hStorage) {
     CascCloseStorage(hStorage);
     hStorage = nullptr;
@@ -126,6 +111,7 @@ Napi::Value CascStorage::Open(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
+  if (!RequireIdle(env, pendingOps, "Storage")) return env.Null();
   if (isOpen) {
     Napi::Error::New(env, "Storage is already open")
       .ThrowAsJavaScriptException();
@@ -150,7 +136,7 @@ Napi::Value CascStorage::Open(const Napi::CallbackInfo& info) {
 
 // Shared argument parsing + worker queueing for openAsync/openOnlineAsync.
 static Napi::Value QueueOpenStorageWorker(const Napi::CallbackInfo& info, CascStorage* self,
-                                          bool isOpenAlready, bool online) {
+                                          bool isOpenAlready, int pendingOps, bool online) {
   Napi::Env env = info.Env();
 
   if (info.Length() < 1 || !info[0].IsString()) {
@@ -159,6 +145,7 @@ static Napi::Value QueueOpenStorageWorker(const Napi::CallbackInfo& info, CascSt
     return env.Undefined();
   }
 
+  if (!RequireIdle(env, pendingOps, "Storage")) return env.Undefined();
   if (isOpenAlready) {
     Napi::Error::New(env, "Storage is already open")
       .ThrowAsJavaScriptException();
@@ -171,28 +158,28 @@ static Napi::Value QueueOpenStorageWorker(const Napi::CallbackInfo& info, CascSt
     flags = info[1].As<Napi::Number>().Uint32Value();
   }
 
-  auto* worker = new OpenStorageWorker(env, info.This().As<Napi::Object>(), self,
-                                       std::move(path), flags, online);
-  Napi::Promise promise = worker->Promise();
-  worker->Queue();
-  return promise;
+  return (new OpenStorageWorker(env, info.This().As<Napi::Object>(), self,
+                                std::move(path), flags, online))->Start();
 }
 
 Napi::Value CascStorage::OpenAsync(const Napi::CallbackInfo& info) {
-  return QueueOpenStorageWorker(info, this, isOpen, false);
+  return QueueOpenStorageWorker(info, this, isOpen, pendingOps, false);
 }
 
 Napi::Value CascStorage::OpenOnlineAsync(const Napi::CallbackInfo& info) {
-  return QueueOpenStorageWorker(info, this, isOpen, true);
+  return QueueOpenStorageWorker(info, this, isOpen, pendingOps, true);
 }
 
 Napi::Value CascStorage::Close(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
+  if (!RequireIdle(env, pendingOps, "Storage")) return env.Null();
+
   if (!isOpen) {
     return Napi::Boolean::New(env, false);
   }
 
+  CloseLegacyFind();
   if (hStorage) {
     CascCloseStorage(hStorage);
     hStorage = nullptr;
@@ -205,11 +192,7 @@ Napi::Value CascStorage::Close(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::OpenFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -238,11 +221,7 @@ Napi::Value CascStorage::OpenFile(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -257,25 +236,25 @@ Napi::Value CascStorage::GetFileInfo(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
-  DWORD fileSize = CascGetFileSize(hFile, nullptr);
-  
+  ULONGLONG fileSize = CASC_INVALID_SIZE64;
+  bool ok = CascGetFileSize64(hFile, &fileSize) && fileSize != CASC_INVALID_SIZE64;
+  CascCloseFile(hFile);
+  if (!ok) {
+    ThrowCascError(env, "Failed to get file size: " + filename);
+    return env.Null();
+  }
+
   Napi::Object result = Napi::Object::New(env);
   result.Set("name", Napi::String::New(env, filename));
-  result.Set("size", Napi::Number::New(env, fileSize));
+  result.Set("size", Napi::Number::New(env, static_cast<double>(fileSize)));
 
-  CascCloseFile(hFile);
-  
   return result;
 }
 
 Napi::Value CascStorage::FileExists(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -310,6 +289,7 @@ Napi::Value CascStorage::OpenOnline(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
+  if (!RequireIdle(env, pendingOps, "Storage")) return env.Null();
   if (isOpen) {
     Napi::Error::New(env, "Storage is already open")
       .ThrowAsJavaScriptException();
@@ -347,6 +327,7 @@ Napi::Value CascStorage::OpenEx(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
+  if (!RequireIdle(env, pendingOps, "Storage")) return env.Null();
   if (isOpen) {
     Napi::Error::New(env, "Storage is already open")
       .ThrowAsJavaScriptException();
@@ -422,11 +403,7 @@ Napi::Value CascStorage::OpenEx(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::GetStorageInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")
@@ -476,11 +453,7 @@ Napi::Value CascStorage::GetStorageInfo(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::FindFirstFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   std::string maskStr = "*";
   const char* mask = maskStr.c_str();
@@ -497,30 +470,51 @@ Napi::Value CascStorage::FindFirstFile(const Napi::CallbackInfo& info) {
     listFile = listFileStr.c_str();
   }
 
-  CASC_FIND_DATA findData = {0};
-  hFind = CascFindFirstFile(hStorage, mask, &findData, listFile);
+  // The storage-level cursor is single-slot by design (one search at a time);
+  // starting a new one replaces the previous search instead of leaking it.
+  // Use findFiles() for independent, nestable searches.
+  CloseLegacyFind();
 
-  if (!hFind || hFind == INVALID_HANDLE_VALUE) {
+  CASC_FIND_DATA findData = {0};
+  HANDLE handle = CascFindFirstFile(hStorage, mask, &findData, listFile);
+
+  if (!handle || handle == INVALID_HANDLE_VALUE) {
     return env.Null();
   }
 
+  hFind = handle;
   isFindOpen = true;
+  return FindDataToObject(env, findData);
+}
 
-  Napi::Object result = Napi::Object::New(env);
-  result.Set("fileName", Napi::String::New(env, findData.szFileName));
-  result.Set("ckey", Napi::Buffer<BYTE>::Copy(env, findData.CKey, MD5_HASH_SIZE));
-  result.Set("ekey", Napi::Buffer<BYTE>::Copy(env, findData.EKey, MD5_HASH_SIZE));
-  result.Set("tagBitMask", Napi::Number::New(env, (double)findData.TagBitMask));
-  result.Set("fileSize", Napi::Number::New(env, (double)findData.FileSize));
-  result.Set("plainName", findData.szPlainName ? Napi::String::New(env, findData.szPlainName) : env.Null());
-  result.Set("fileDataId", Napi::Number::New(env, findData.dwFileDataId));
-  result.Set("localeFlags", Napi::Number::New(env, findData.dwLocaleFlags));
-  result.Set("contentFlags", Napi::Number::New(env, findData.dwContentFlags));
-  result.Set("spanCount", Napi::Number::New(env, findData.dwSpanCount));
-  result.Set("available", Napi::Boolean::New(env, findData.bFileAvailable));
-  result.Set("nameType", Napi::Number::New(env, findData.NameType));
+// Starts an independent search and returns a Find object that owns its own
+// handle (see find.h).
+Napi::Value CascStorage::FindFiles(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
 
-  return result;
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
+
+  std::string mask = "*";
+  std::string listFile;
+  bool hasListFile = false;
+
+  if (info.Length() > 0 && info[0].IsString()) {
+    mask = info[0].As<Napi::String>().Utf8Value();
+  }
+  if (info.Length() > 1 && info[1].IsString()) {
+    listFile = info[1].As<Napi::String>().Utf8Value();
+    hasListFile = true;
+  }
+
+  return CascFind::Start(env, hStorage, mask.c_str(), hasListFile ? listFile.c_str() : nullptr);
+}
+
+void CascStorage::CloseLegacyFind() {
+  if (isFindOpen && hFind) {
+    CascFindClose(hFind);
+  }
+  hFind = nullptr;
+  isFindOpen = false;
 }
 
 Napi::Value CascStorage::FindNextFile(const Napi::CallbackInfo& info) {
@@ -537,21 +531,7 @@ Napi::Value CascStorage::FindNextFile(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
-  Napi::Object result = Napi::Object::New(env);
-  result.Set("fileName", Napi::String::New(env, findData.szFileName));
-  result.Set("ckey", Napi::Buffer<BYTE>::Copy(env, findData.CKey, MD5_HASH_SIZE));
-  result.Set("ekey", Napi::Buffer<BYTE>::Copy(env, findData.EKey, MD5_HASH_SIZE));
-  result.Set("tagBitMask", Napi::Number::New(env, (double)findData.TagBitMask));
-  result.Set("fileSize", Napi::Number::New(env, (double)findData.FileSize));
-  result.Set("plainName", findData.szPlainName ? Napi::String::New(env, findData.szPlainName) : env.Null());
-  result.Set("fileDataId", Napi::Number::New(env, findData.dwFileDataId));
-  result.Set("localeFlags", Napi::Number::New(env, findData.dwLocaleFlags));
-  result.Set("contentFlags", Napi::Number::New(env, findData.dwContentFlags));
-  result.Set("spanCount", Napi::Number::New(env, findData.dwSpanCount));
-  result.Set("available", Napi::Boolean::New(env, findData.bFileAvailable));
-  result.Set("nameType", Napi::Number::New(env, findData.NameType));
-
-  return result;
+  return FindDataToObject(env, findData);
 }
 
 Napi::Value CascStorage::FindClose(const Napi::CallbackInfo& info) {
@@ -561,21 +541,14 @@ Napi::Value CascStorage::FindClose(const Napi::CallbackInfo& info) {
     return Napi::Boolean::New(env, false);
   }
 
-  CascFindClose(hFind);
-  hFind = nullptr;
-  isFindOpen = false;
-
+  CloseLegacyFind();
   return Napi::Boolean::New(env, true);
 }
 
 Napi::Value CascStorage::AddEncryptionKey(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 2) {
     Napi::TypeError::New(env, "Expected keyName and key as arguments")
@@ -608,11 +581,7 @@ Napi::Value CascStorage::AddEncryptionKey(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::AddStringEncryptionKey(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 2) {
     Napi::TypeError::New(env, "Expected keyName and key string as arguments")
@@ -630,11 +599,7 @@ Napi::Value CascStorage::AddStringEncryptionKey(const Napi::CallbackInfo& info) 
 Napi::Value CascStorage::ImportKeysFromString(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected key list string as argument")
@@ -650,11 +615,7 @@ Napi::Value CascStorage::ImportKeysFromString(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::ImportKeysFromFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected key file path as argument")
@@ -670,11 +631,7 @@ Napi::Value CascStorage::ImportKeysFromFile(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::FindEncryptionKey(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected keyName as argument")
@@ -695,11 +652,7 @@ Napi::Value CascStorage::FindEncryptionKey(const Napi::CallbackInfo& info) {
 Napi::Value CascStorage::GetNotFoundEncryptionKey(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!isOpen || !hStorage) {
-    Napi::Error::New(env, "Storage is not open")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
+  if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
   ULONGLONG keyName = 0;
   bool result = CascGetNotFoundEncryptionKey(hStorage, &keyName);

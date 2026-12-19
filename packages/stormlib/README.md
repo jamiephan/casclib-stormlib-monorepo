@@ -15,7 +15,7 @@ Node.js native bindings for [StormLib](https://github.com/ladislav-zezula/StormL
 - File compression and encryption support
 - Promise-based async API — archive opening, reads, and extraction run on worker threads
 - Structured errors (`StormError` with numeric `code` and symbolic `codeName`)
-- Static factories (`Archive.open(...)`, `Archive.create(...)`) and file iteration (`for (const f of archive)`)
+- Static factories (`Archive.open(...)`, `Archive.create(...)`) that return an open archive, `using`/`Symbol.dispose` support, and file iteration (`for (const f of archive)`)
 - TypeScript support with full type definitions
 - Cross-platform prebuilt binaries: Windows, Linux, and macOS (x64 and arm64)
 - Both CommonJS and ES Module support
@@ -130,7 +130,7 @@ const archive = await Archive.openAsync('/path/to/war3map.w3x');
 
 try {
   // Promise-based reads and extraction (off the event loop)
-  const script = await archive.readFileAsync('war3map.j');
+  const script = await archive.readFileAsync('war3map.j', 'utf-8');
   await archive.extractFileAsync('war3map.j', '/tmp/war3map.j');
 
   // Iterate files lazily
@@ -153,8 +153,8 @@ try {
 ```typescript
 import { Archive } from '@jamiephan/stormlib';
 
+// An Archive is open from the moment a factory returns it until close()
 const archive = Archive.open('/path/to/archive.mpq');
-// (the instance API still works: const archive = new Archive(); archive.open(...))
 
 // Check if a file exists
 if (archive.hasFile('war3map.j')) {
@@ -168,7 +168,12 @@ console.log(`Max files: ${archive.getMaxFileCount()}`);
 ### Reading Files
 
 ```typescript
-// Open and read a file
+// Read a whole file: a Buffer, or a string when you pass an encoding
+const bytes = archive.readFile('war3map.j');
+const text = archive.readFile('war3map.j', 'utf-8');
+const json = JSON.parse(archive.readFile('data.json', 'utf-8'));
+
+// Or stream it: open and read a file
 const file = archive.openFile('war3map.j');
 
 // Read all content at once
@@ -191,9 +196,8 @@ file.close();
 ```typescript
 import { Archive } from '@jamiephan/stormlib';
 
-// Create a new archive
-const archive = new Archive();
-archive.create('/path/to/new-archive.mpq', {
+// Create a new archive (overwrites an existing file)
+const archive = Archive.create('/path/to/new-archive.mpq', {
   maxFileCount: 1000,
   flags: 0
 });
@@ -201,9 +205,9 @@ archive.create('/path/to/new-archive.mpq', {
 // Add a file from disk
 archive.addFile('/path/to/local-file.txt', 'archive-file.txt');
 
-// Add in-memory data directly — no temp file needed
-archive.addBuffer('data/blob.bin', Buffer.from([1, 2, 3]));
-archive.addString('readme.txt', 'Hello, MPQ!');
+// Write in-memory data (Buffer or string) directly — no temp file needed
+archive.writeFile('data/blob.bin', Buffer.from([1, 2, 3]));
+archive.writeFile('readme.txt', 'Hello, MPQ!');
 
 // Rename a file
 archive.renameFile('old-name.txt', 'new-name.txt');
@@ -221,8 +225,7 @@ archive.close();
 ### Extracting Files
 
 ```typescript
-const archive = new Archive();
-archive.open('/path/to/game.mpq');
+const archive = Archive.open('/path/to/game.mpq');
 
 // Extract a file to disk
 const success = archive.extractFile('Data\\main.xml', '/output/main.xml');
@@ -239,12 +242,10 @@ archive.close();
 import { Archive } from '@jamiephan/stormlib';
 import * as fs from 'fs';
 
-async function processArchive() {
-  const archive = new Archive();
-  
+function processArchive() {
+  const archive = Archive.open('/path/to/warcraft3.mpq');
+
   try {
-    archive.open('/path/to/warcraft3.mpq');
-    
     if (archive.hasFile('war3map.j')) {
       // Read the entire file
       const file = archive.openFile('war3map.j');
@@ -279,8 +280,7 @@ processArchive();
 ```typescript
 import { Archive } from '@jamiephan/stormlib';
 
-const archive = new Archive();
-archive.open('/path/to/game.mpq');
+const archive = Archive.open('/path/to/game.mpq');
 
 // List all files
 const files = archive.listFiles();
@@ -294,9 +294,14 @@ files.forEach(fileInfo => {
   console.log(`  Locale: ${fileInfo.locale}`);
 });
 
-// Get all file names
-const fileNames = archive.getFileNames();
-console.log('Files:', fileNames.join(', '));
+// Filter with an MPQ wildcard mask (native) or a RegExp tested against the name
+const xmlNames = archive.listFiles(/\.xml$/i).map(f => f.name);
+console.log('XML files:', xmlNames.join(', '));
+
+// Or iterate lazily without building an array
+for (const entry of archive.files('*.j')) {
+  console.log(entry.name);
+}
 
 archive.close();
 ```
@@ -304,14 +309,14 @@ archive.close();
 #### Working with Patches
 
 ```typescript
-import { Archive } from '@jamiephan/stormlib';
+import { Archive, MPQ_OPEN_READ_ONLY } from '@jamiephan/stormlib';
 
-const archive = new Archive();
-archive.open('/path/to/base.mpq');
+// Patching requires the base archive to be opened read-only
+const archive = Archive.open('/path/to/base.mpq', { flags: MPQ_OPEN_READ_ONLY });
 
-// Open patch archive
+// Open patch archives
 archive.openPatchArchive('/path/to/patch-1.mpq');
-archive.openPatchArchive('/path/to/patch-2.mpq');
+archive.openPatchArchive('/path/to/patch-2.mpq', { prefix: 'base' });
 
 // Check if patched
 if (archive.isPatchedArchive()) {
@@ -328,17 +333,22 @@ archive.close();
 
 #### Creating Files Programmatically
 
+For data already in memory, `archive.writeFile(name, data)` does all of this in
+one call. Use `createFile()` when you want to stream the content in pieces:
+
 ```typescript
 import { Archive, MPQ_FILE_COMPRESS, MPQ_COMPRESSION_ZLIB } from '@jamiephan/stormlib';
 
-const archive = new Archive();
-archive.create('/path/to/new.mpq', { maxFileCount: 100 });
+const archive = Archive.create('/path/to/new.mpq', { maxFileCount: 100 });
 
-// Create a new file in the archive
+// Create a new file in the archive; the size must be known up front
 const data = Buffer.from('Hello, World!', 'utf-8');
-const file = archive.createFile('greeting.txt', Date.now(), data.length);
+const file = archive.createFile('greeting.txt', data.length, {
+  fileTime: Date.now(),
+  flags: MPQ_FILE_COMPRESS
+});
 
-// Write data
+// Write data (compression defaults to MPQ_COMPRESSION_ZLIB)
 file.write(data, MPQ_COMPRESSION_ZLIB);
 
 // Finish and close the file
@@ -352,8 +362,7 @@ archive.close();
 ```typescript
 import { Archive, SFILE_VERIFY_ALL } from '@jamiephan/stormlib';
 
-const archive = new Archive();
-archive.open('/path/to/archive.mpq');
+const archive = Archive.open('/path/to/archive.mpq');
 
 // Verify archive signature
 const signatureResult = archive.verifyArchive();
@@ -381,26 +390,22 @@ import { Archive } from '@jamiephan/stormlib';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const archive = new Archive();
-archive.open('/path/to/game.mpq');
+const archive = Archive.open('/path/to/game.mpq');
 
 // Extract all XML files, preserving directory structure
 const { extracted, failed } = archive.extractFiles('/output/data', '*.xml');
 console.log(`Extracted ${extracted.length} XML files (${failed.length} failed)`);
 
 // Read configuration as JSON
-try {
-  const config = archive.readFileAsJson('config.json');
+if (archive.hasFile('config.json')) {
+  const config = JSON.parse(archive.readFile('config.json', 'utf-8'));
   console.log('Configuration:', config);
-} catch (e) {
-  console.error('No config.json found');
 }
 
-// Get compression statistics
-const totalSize = archive.getTotalSize();
-const compressedSize = archive.getTotalCompressedSize();
-const ratio = archive.getCompressionRatio();
+// Get compression statistics (optionally for a pattern: getStats('*.xml'))
+const { fileCount, totalSize, compressedSize, compressionRatio: ratio } = archive.getStats();
 
+console.log(`Files: ${fileCount}`);
 console.log(`Total size: ${(totalSize / 1024 / 1024).toFixed(2)} MB`);
 console.log(`Compressed: ${(compressedSize / 1024 / 1024).toFixed(2)} MB`);
 console.log(`Compression: ${(ratio * 100).toFixed(1)}%`);
@@ -413,57 +418,77 @@ archive.close();
 
 ### Archive
 
-#### Constructor
+#### Opening and Creating
 
-##### `constructor()`
-Creates a new Archive instance.
+An `Archive` is always open: obtain one from a static factory, and it stays
+open until `close()` (or the end of a `using` block).
 
 ```typescript
-const archive = new Archive();
+using archive = Archive.open('/path/to/archive.mpq');
+// ... closed automatically when the block ends
 ```
 
-#### Archive Operations
-
-##### `open(path: string, options?: ArchiveOpenOptions): void`
-Opens an MPQ archive at the specified path.
+##### `Archive.open(path: string, options?: ArchiveOpenOptions): Archive`
+Opens an existing MPQ archive. Throws `StormError` if it cannot be opened.
 
 **Parameters:**
 - `path`: Path to the MPQ archive file
 - `options`: Optional opening options
-  - `flags`: Opening flags (number)
+  - `flags`: Opening flags (`MPQ_OPEN_*` / `STREAM_FLAG_*`, default: 0)
 
 **Example:**
 ```typescript
-archive.open('/path/to/archive.mpq');
-archive.open('/path/to/archive.mpq', { flags: 0 });
+const archive = Archive.open('/path/to/archive.mpq');
+const readOnly = Archive.open('/path/to/archive.mpq', { flags: MPQ_OPEN_READ_ONLY });
 ```
 
-##### `create(path: string, options?: ArchiveCreateOptions): void`
-Creates a new MPQ archive.
+##### `Archive.openAsync(path: string, options?: ArchiveOpenOptions): Promise<Archive>`
+Like `Archive.open()`, but opens on a worker thread (does not block the event loop).
+
+**Example:**
+```typescript
+const archive = await Archive.openAsync('/path/to/archive.mpq');
+```
+
+##### `Archive.create(path: string, options?: ArchiveCreateOptions): Archive`
+Creates a new, empty MPQ archive (overwrites an existing file) and returns it open.
 
 **Parameters:**
 - `path`: Path for the new archive
 - `options`: Optional creation options
   - `maxFileCount`: Maximum number of files (default: 1000)
-  - `flags`: Creation flags (number)
+  - `flags`: Creation flags (`MPQ_CREATE_*`, default: 0)
 
 **Example:**
 ```typescript
-archive.create('/path/to/new.mpq', {
+const archive = Archive.create('/path/to/new.mpq', {
   maxFileCount: 1000,
-  flags: 0
+  flags: MPQ_CREATE_LISTFILE
 });
 ```
 
-##### `close(): boolean`
-Closes the archive and releases resources.
+##### `new Archive(binding: MPQArchive)`
+Wraps an already-open low-level `MPQArchive` binding. Use the static factories
+instead unless you are supplying your own `MPQArchive` implementation (for
+example an in-memory fake in tests).
 
-**Returns:** `true` if closed successfully, `false` otherwise
+##### `isOpen: boolean`
+`true` from the moment the archive is returned until `close()` succeeds.
+
+##### `close(): boolean`
+Closes the archive and releases resources. Files and nested archives opened
+from it stay usable until they are closed themselves. Throws if an async
+operation on this archive is still pending.
+
+**Returns:** `true` if it was open, `false` if it was already closed
 
 **Example:**
 ```typescript
 const closed = archive.close();
 ```
+
+##### `[Symbol.dispose](): void`
+Calls `close()`, so `using archive = Archive.open(...)` closes it at the end of the block.
 
 ##### `flush(): boolean`
 Flushes any pending changes to disk without closing the archive.
@@ -605,20 +630,22 @@ const added = archive.addListFile('/path/to/listfile.txt');
 console.log(`Added ${added} listfile entries`);
 ```
 
-##### `openPatchArchive(patchPath: string, patchPrefix?: string, flags?: number): boolean`
-Opens a patch archive for the current archive.
+##### `openPatchArchive(patchPath: string, options?: PatchArchiveOptions): boolean`
+Applies a patch archive on top of this one. The base archive must be opened
+with `MPQ_OPEN_READ_ONLY`.
 
 **Parameters:**
 - `patchPath`: Path to the patch archive
-- `patchPrefix`: Optional patch path prefix
-- `flags`: Optional flags (default: 0)
+- `options`: Optional patch options
+  - `prefix`: Patch path prefix
+  - `flags`: Open flags (default: 0)
 
 **Returns:** `true` if patch opened successfully
 
 **Example:**
 ```typescript
 archive.openPatchArchive('/path/to/patch.mpq');
-archive.openPatchArchive('/path/to/patch.mpq', 'base');
+archive.openPatchArchive('/path/to/patch.mpq', { prefix: 'base' });
 ```
 
 ##### `isPatchedArchive(): boolean`
@@ -633,41 +660,27 @@ if (archive.isPatchedArchive()) {
 }
 ```
 
-##### `findFiles(mask?: string): FileInfo[] | null`
-Finds all files in the archive matching a mask pattern.
+##### `files(pattern?: string | RegExp): IterableIterator<FileInfo>`
+Lazily iterates the files in the archive. A string pattern is an MPQ wildcard
+mask filtered natively; a RegExp is tested against each file's `name` (its
+`g`/`y` flags are ignored, so reusing a global regex is safe). Iterating the
+archive itself (`for (const f of archive)`) is `files()`.
 
 **Parameters:**
-- `mask`: File mask with wildcards (default: "*")
-
-**Returns:** Array of file information objects, or `null` if no files found
+- `pattern`: Mask like `'*.j'` or a RegExp (default: `'*'`, all files)
 
 **Example:**
 ```typescript
-// Find all files
-const allFiles = archive.findFiles();
-
-// Find specific pattern
-const jsFiles = archive.findFiles('*.j');
-
-// Process results
-allFiles?.forEach(file => {
-  console.log(`${file.name} - ${file.fileSize} bytes`);
-});
+for (const entry of archive.files('*.txt')) {
+  console.log(`${entry.name} - ${entry.fileSize} bytes`);
+}
+for (const entry of archive.files(/\.xml$/i)) { /* ... */ }
 ```
 
-##### `findFilesMatching(pattern: RegExp): FileInfo[]`
-Finds all files whose name matches a regular expression. Enumerates the whole archive and filters client-side — for simple wildcard patterns, prefer `findFiles(mask)`, which filters natively.
+##### `listFiles(pattern?: string | RegExp): FileInfo[]`
+Every file matching a pattern, as an array (same patterns as `files()`).
 
-**Example:**
-```typescript
-const scripts = archive.findFilesMatching(/\.xml$/i);
-console.log(`Found ${scripts.length} files matching pattern`);
-```
-
-##### `listFiles(): FileInfo[]`
-Lists all files in the archive.
-
-**Returns:** Array of file information objects (empty array if no files)
+**Returns:** Array of file information objects (empty array if nothing matches)
 
 **Example:**
 ```typescript
@@ -675,6 +688,25 @@ const files = archive.listFiles();
 files.forEach(file => {
   console.log(`${file.name}: ${file.fileSize} bytes (compressed: ${file.compSize})`);
 });
+
+const scripts = archive.listFiles(/\.xml$/i);
+const names = archive.listFiles('*.j').map(f => f.name);
+```
+
+##### `getStats(pattern?: string | RegExp): ArchiveStats`
+File count and size totals for the files matching a pattern, computed in one enumeration.
+
+**Returns:** `{ fileCount, totalSize, compressedSize, compressionRatio }` — sizes
+in bytes, `compressionRatio` is `compressedSize / totalSize` (0 when nothing matched;
+it can exceed 1 for small files where compression overhead outweighs savings)
+
+**Example:**
+```typescript
+const { fileCount, totalSize, compressionRatio } = archive.getStats();
+console.log(`${fileCount} files, ${(totalSize / 1024 / 1024).toFixed(2)} MB`);
+console.log(`Space saved: ${((1 - compressionRatio) * 100).toFixed(1)}%`);
+
+const xml = archive.getStats('*.xml');
 ```
 
 ##### `enumLocales(filename: string, searchScope?: number): number[]`
@@ -692,40 +724,47 @@ const locales = archive.enumLocales('war3map.j');
 console.log(`Available locales: ${locales.join(', ')}`);
 ```
 
-##### `createFile(filename: string, fileTime: number, fileSize: number, locale?: number, flags?: number): File`
-Creates a new file in the archive for writing.
+##### `createFile(filename: string, fileSize: number, options?: CreateFileOptions): File`
+Creates a file for streaming writes: call `write()` until exactly `fileSize`
+bytes are written, then `finish()`. For in-memory data use `writeFile()`.
 
 **Parameters:**
 - `filename`: Name of the file to create
-- `fileTime`: File timestamp
-- `fileSize`: Size of the file
-- `locale`: Locale ID (default: 0)
-- `flags`: File flags (default: 0)
+- `fileSize`: Exact size of the data that will be written
+- `options`: Optional settings
+  - `fileTime`: File timestamp (default: 0)
+  - `locale`: Locale ID (default: 0)
+  - `flags`: File flags, `MPQ_FILE_*` (default: 0, stored uncompressed)
 
 **Returns:** File object for writing
 
 **Example:**
 ```typescript
-const file = archive.createFile('newfile.txt', Date.now(), 100);
-file.write(Buffer.from('Hello, world!'));
+const data = Buffer.from('Hello, world!');
+const file = archive.createFile('newfile.txt', data.length, { fileTime: Date.now() });
+file.write(data);
 file.finish();
 ```
 
-##### `addWave(sourcePath: string, archiveName: string, flags?: number, quality?: number): boolean`
-Adds a wave audio file to the archive with compression.
+##### `addWave(sourcePath: string, archiveName: string, options?: AddWaveOptions): boolean`
+Adds a WAVE audio file from disk with lossy ADPCM compression.
 
 **Parameters:**
 - `sourcePath`: Path to the wave file on disk
 - `archiveName`: Name for the file in the archive
-- `flags`: File flags (default: 0)
-- `quality`: Compression quality (default: 1, range: 0-2)
+- `options`: Optional settings
+  - `flags`: File flags (default: 0)
+  - `quality`: `MPQ_WAVE_QUALITY_*` (default: 1, `MPQ_WAVE_QUALITY_MEDIUM`; range 0-2)
 
 **Returns:** `true` if added successfully
 
 **Example:**
 ```typescript
 import { MPQ_FILE_COMPRESS, MPQ_WAVE_QUALITY_HIGH } from '@jamiephan/stormlib';
-archive.addWave('/audio/sound.wav', 'sound.wav', MPQ_FILE_COMPRESS, MPQ_WAVE_QUALITY_HIGH);
+archive.addWave('/audio/sound.wav', 'sound.wav', {
+  flags: MPQ_FILE_COMPRESS,
+  quality: MPQ_WAVE_QUALITY_HIGH
+});
 ```
 
 ##### `updateFileAttributes(filename: string): boolean`
@@ -825,8 +864,60 @@ Worker-thread variant of `openFileArchive()` — does not block the event loop.
 const nested = await archive.openFileArchiveAsync('patch.mpq');
 ```
 
+##### `readFile(filename: string, options?: BufferEncoding | ReadFileOptions): Buffer | string`
+Reads a whole file. Like `fs.readFileSync`, it returns a `Buffer`, or a
+`string` when an encoding is given (either as the encoding string itself or as
+`{ encoding }`).
+
+**Parameters:**
+- `filename`: Name of the file to read
+- `options`: An encoding such as `'utf-8'`, or an options object
+  - `flags`: Open flags (default: 0)
+  - `encoding`: Text encoding; omit to get a Buffer
+
+**Example:**
+```typescript
+const bytes = archive.readFile('war3map.j');                    // Buffer
+const text = archive.readFile('war3map.j', 'utf-8');            // string
+const same = archive.readFile('war3map.j', { encoding: 'utf-8' });
+
+interface Config { version: string }
+const config: Config = JSON.parse(archive.readFile('config.json', 'utf-8'));
+```
+
+##### `readFileAsync(filename: string, options?: BufferEncoding | ReadFileOptions): Promise<Buffer | string>`
+Like `readFile()`, but reads and decompresses on a worker thread (does not block the event loop).
+
+**Example:**
+```typescript
+const text = await archive.readFileAsync('script.xml', 'utf-8');
+```
+
+##### `writeFile(archiveName: string, data: Buffer | string, options?: WriteFileOptions): boolean`
+Writes in-memory data as a file in the archive — the `createFile` → `write` →
+`finish` sequence, without a temp file on disk.
+
+**Parameters:**
+- `archiveName`: Name for the file in the archive
+- `data`: File contents (a Buffer, or a string encoded with `encoding`)
+- `options`: Optional settings:
+  - `flags`: File flags (default: `MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING`)
+  - `compression`: Compression method (default: `MPQ_COMPRESSION_ZLIB`)
+  - `fileTime`: File timestamp (default: 0)
+  - `locale`: Locale ID (default: 0)
+  - `encoding`: Encoding used when `data` is a string (default: `'utf-8'`)
+
+**Returns:** `true` if successful
+
+**Example:**
+```typescript
+archive.writeFile('data/blob.bin', Buffer.from([1, 2, 3]));
+archive.writeFile('readme.txt', 'Hello, MPQ!');
+archive.writeFile('utf16.txt', 'wide text', { encoding: 'utf16le' });
+```
+
 ##### `hasFile(filename: string): boolean`
-Checks if a file exists in the archive.
+Checks if a file exists in the archive. Throws if the archive is closed.
 
 **Parameters:**
 - `filename`: Name of the file to check
@@ -852,6 +943,35 @@ Extracts a file from the archive to disk.
 **Example:**
 ```typescript
 const success = archive.extractFile('war3map.j', '/output/war3map.j');
+```
+
+##### `extractFileAsync(source: string, destination: string): Promise<boolean>`
+Like `extractFile()`, on a worker thread.
+
+##### `extractFiles(outputDir: string, pattern?: string | RegExp): ExtractResult`
+Extracts every file matching an MPQ mask (string) or regular expression to a directory, preserving the archive's directory structure (subdirectories are created as needed). Names that would escape `outputDir` and files that cannot be extracted are skipped and reported in `failed`.
+
+**Parameters:**
+- `outputDir`: Output directory
+- `pattern`: Mask like `'*.txt'` or a RegExp tested against the file name (default: all files)
+
+**Returns:** `ExtractResult` — the file names that were `extracted` and the ones that `failed`
+
+**Example:**
+```typescript
+const { extracted, failed } = archive.extractFiles('/output/dir', /\.xml$/i);
+console.log(`Extracted ${extracted.length} files (${failed.length} failed)`);
+
+// Extract only .j files using a native mask
+const result = archive.extractFiles('/output/dir', '*.j');
+```
+
+##### `extractFilesAsync(outputDir: string, pattern?: string | RegExp): Promise<ExtractResult>`
+Like `extractFiles`, but extracts on a worker thread without blocking the event loop. Files are extracted sequentially — MPQ handles must not run concurrent operations.
+
+**Example:**
+```typescript
+const { extracted } = await archive.extractFilesAsync('/output/dir', '*.xml');
 ```
 
 ##### `addFile(sourcePath: string, archiveName: string, options?: AddFileOptions): boolean`
@@ -889,35 +1009,6 @@ archive.addFile('/local/file.txt', 'archive-file.txt', {
 });
 ```
 
-##### `addFileEx(sourcePath: string, archiveName: string, flags: number, compression: number, compressionNext: number): boolean`
-Adds a file to the archive with explicit compression settings.
-
-**Parameters:**
-- `sourcePath`: Path to the file on disk
-- `archiveName`: Name for the file in the archive
-- `flags`: File flags (compression, encryption, etc.)
-- `compression`: Compression method for first sector
-- `compressionNext`: Compression method for subsequent sectors
-
-**Returns:** `true` if added successfully
-
-**Example:**
-```typescript
-import { 
-  MPQ_FILE_COMPRESS, 
-  MPQ_FILE_ENCRYPTED,
-  MPQ_COMPRESSION_ZLIB 
-} from '@jamiephan/stormlib';
-
-archive.addFileEx(
-  '/local/file.txt',
-  'archive-file.txt',
-  MPQ_FILE_COMPRESS | MPQ_FILE_ENCRYPTED,
-  MPQ_COMPRESSION_ZLIB,
-  MPQ_COMPRESSION_ZLIB
-);
-```
-
 ##### `removeFile(filename: string): boolean`
 Removes a file from the archive.
 
@@ -951,7 +1042,7 @@ archive.renameFile('old-name.txt', 'new-name.txt');
 
 #### Constructor
 
-The `File` class is instantiated by calling `archive.openFile()`. Do not construct it directly.
+`File` objects come from `archive.openFile()` (reading) and `archive.createFile()` (writing). Do not construct them directly. `File` implements `Symbol.dispose`, so `using file = archive.openFile(...)` closes it at the end of the block.
 
 #### File Reading
 
@@ -979,6 +1070,9 @@ Reads all data from the file from the current position to the end.
 const content = file.readAll();
 console.log(content.toString());
 ```
+
+##### `readAllAsync(): Promise<Buffer>`
+Like `readAll()`, but reads and decompresses on a worker thread. Other calls on the file (including `close()`) throw until it settles.
 
 #### File Information
 
@@ -1023,9 +1117,9 @@ file.setPosition(100); // Jump to byte 100
 #### File Operations
 
 ##### `close(): boolean`
-Closes the file and releases resources.
+Closes the file and releases resources. Throws if an async read is still pending.
 
-**Returns:** `true` if closed successfully, `false` otherwise
+**Returns:** `true` if it was open, `false` if it was already closed
 
 **Example:**
 ```typescript
@@ -1037,14 +1131,14 @@ Writes data to the file (for files created with `archive.createFile()`).
 
 **Parameters:**
 - `data`: Buffer containing data to write
-- `compression`: Compression method (default: ZLIB)
+- `compression`: Compression method, `MPQ_COMPRESSION_*` (default: `MPQ_COMPRESSION_ZLIB`)
 
 **Returns:** `true` if written successfully
 
 **Example:**
 ```typescript
 import { MPQ_COMPRESSION_ZLIB } from '@jamiephan/stormlib';
-const file = archive.createFile('newfile.txt', Date.now(), 13);
+const file = archive.createFile('newfile.txt', 13);
 file.write(Buffer.from('Hello, world!'), MPQ_COMPRESSION_ZLIB);
 file.finish();
 ```
@@ -1111,198 +1205,6 @@ const owner = file.getArchive();
 console.log(owner.listFiles());
 ```
 
-#### Utility Methods
-
-The Archive class provides several utility methods for common operations:
-
-##### `readFileAsString(filename: string, encoding?: BufferEncoding): string`
-Reads a file from the archive as a string.
-
-**Parameters:**
-- `filename`: Name of the file to read
-- `encoding`: Text encoding (default: 'utf-8')
-
-**Returns:** File content as string
-
-**Example:**
-```typescript
-const archive = new Archive();
-archive.open('/path/to/archive.mpq');
-
-const content = archive.readFileAsString('script.xml');
-console.log(content);
-```
-
-##### `readFileAsJson<T>(filename: string): T`
-Reads a file from the archive and parses it as JSON.
-
-**Parameters:**
-- `filename`: Name of the JSON file
-
-**Returns:** Parsed JSON object
-
-**Example:**
-```typescript
-interface Config {
-  version: string;
-  settings: Record<string, any>;
-}
-
-const config = archive.readFileAsJson<Config>('config.json');
-console.log(`Version: ${config.version}`);
-```
-
-##### `readFileAsStringAsync(filename: string, encoding?: BufferEncoding): Promise<string>`
-Reads a file from the archive as a string on a worker thread (does not block the event loop).
-
-**Parameters:**
-- `filename`: Name of the file to read
-- `encoding`: Text encoding (default: 'utf-8')
-
-**Returns:** Promise resolving to the file content as string
-
-**Example:**
-```typescript
-const content = await archive.readFileAsStringAsync('script.xml');
-```
-
-##### `addBuffer(archiveName: string, data: Buffer, options?: AddBufferOptions): boolean`
-Adds in-memory data to the archive as a file. Wraps the `createFile` → `write` → `finish` sequence so no temp file on disk is needed.
-
-**Parameters:**
-- `archiveName`: Name for the file in the archive
-- `data`: File contents
-- `options`: Optional settings:
-  - `flags`: File flags (default: `MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING`)
-  - `compression`: Compression method (default: `MPQ_COMPRESSION_ZLIB`)
-  - `fileTime`: File timestamp (default: 0)
-  - `locale`: Locale ID (default: 0)
-
-**Returns:** `true` if successful
-
-**Example:**
-```typescript
-archive.addBuffer('data/blob.bin', Buffer.from([1, 2, 3]));
-```
-
-##### `addString(archiveName: string, text: string, options?: AddBufferOptions & { encoding?: BufferEncoding }): boolean`
-Adds a string to the archive as a file.
-
-**Parameters:**
-- `archiveName`: Name for the file in the archive
-- `text`: File contents
-- `options`: Same as `addBuffer`, plus `encoding` (default: 'utf-8')
-
-**Returns:** `true` if successful
-
-**Example:**
-```typescript
-archive.addString('readme.txt', 'Hello, MPQ!');
-```
-
-##### `extractFiles(outputDir: string, pattern?: string | RegExp): { extracted: string[]; failed: string[] }`
-Extracts every file matching an MPQ mask (string) or regular expression to a directory, preserving the archive's directory structure (subdirectories are created as needed). Files that cannot be extracted are skipped and reported in `failed`.
-
-**Parameters:**
-- `outputDir`: Output directory
-- `pattern`: Mask like `'*.txt'` or a RegExp tested against the file name (default: all files)
-
-**Returns:** Object with the file names that were `extracted` and the ones that `failed`
-
-**Example:**
-```typescript
-const { extracted, failed } = archive.extractFiles('/output/dir', /\.xml$/i);
-console.log(`Extracted ${extracted.length} files (${failed.length} failed)`);
-
-// Extract only .j files using a native mask
-const result = archive.extractFiles('/output/dir', '*.j');
-```
-
-##### `extractFilesAsync(outputDir: string, pattern?: string | RegExp): Promise<{ extracted: string[]; failed: string[] }>`
-Like `extractFiles`, but reads and writes on a worker thread without blocking the event loop. Files are extracted sequentially — MPQ handles must not run concurrent operations.
-
-**Example:**
-```typescript
-const { extracted } = await archive.extractFilesAsync('/output/dir', '*.xml');
-```
-
-##### `getFileCount(mask?: string): number`
-Gets the number of files in the archive matching a mask.
-
-**Parameters:**
-- `mask`: File mask to filter (default: "*")
-
-**Returns:** Number of matching files
-
-**Example:**
-```typescript
-const total = archive.getFileCount();
-const scripts = archive.getFileCount('*.xml');
-```
-
-##### `getFileNames(mask?: string): string[]`
-Gets all file names in the archive.
-
-**Parameters:**
-- `mask`: File mask to filter (default: "*")
-
-**Returns:** Array of file names
-
-**Example:**
-```typescript
-const allFiles = archive.getFileNames();
-const scripts = archive.getFileNames('*.xml');
-```
-
-##### `canOpenFile(filename: string): boolean`
-Checks if a file exists and can be opened.
-
-**Parameters:**
-- `filename`: Name of the file
-
-**Returns:** `true` if file can be opened
-
-**Example:**
-```typescript
-if (archive.canOpenFile('war3map.j')) {
-  console.log('File is accessible');
-}
-```
-
-##### `getTotalSize(): number`
-Gets the total uncompressed size of all files in the archive.
-
-**Returns:** Total size in bytes
-
-**Example:**
-```typescript
-const totalSize = archive.getTotalSize();
-console.log(`Total: ${(totalSize / 1024 / 1024).toFixed(2)} MB`);
-```
-
-##### `getTotalCompressedSize(): number`
-Gets the total compressed size of all files in the archive.
-
-**Returns:** Total compressed size in bytes
-
-**Example:**
-```typescript
-const compSize = archive.getTotalCompressedSize();
-console.log(`Compressed: ${(compSize / 1024 / 1024).toFixed(2)} MB`);
-```
-
-##### `getCompressionRatio(): number`
-Calculates the compression ratio for the archive.
-
-**Returns:** Compression ratio (0.0 to 1.0, where 0.5 means 50% of original size)
-
-**Example:**
-```typescript
-const ratio = archive.getCompressionRatio();
-console.log(`Compression ratio: ${(ratio * 100).toFixed(1)}%`);
-console.log(`Space saved: ${((1 - ratio) * 100).toFixed(1)}%`);
-```
-
 ---
 
 ## TypeScript Interfaces
@@ -1325,13 +1227,74 @@ interface FileOpenOptions {
   flags?: number;
 }
 
+/** readFile()/readFileAsync(): pass an encoding to get a string */
+interface ReadFileOptions extends FileOpenOptions {
+  encoding?: BufferEncoding;
+}
+
+interface FileArchiveOpenOptions {
+  /** Archive priority (for nested archives in a patch chain) */
+  priority?: number;
+  /** Open flags */
+  flags?: number;
+}
+
 interface AddFileOptions {
   /** File flags (compression, encryption, etc.) */
   flags?: number;
-  /** Compression method for first sector */
+  /** Compression method for first sector (selects SFileAddFileEx) */
   compression?: number;
-  /** Compression method for subsequent sectors */
+  /** Compression method for subsequent sectors (selects SFileAddFileEx) */
   compressionNext?: number;
+}
+
+interface WriteFileOptions {
+  /** File flags (default: MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING) */
+  flags?: number;
+  /** Compression method (default: MPQ_COMPRESSION_ZLIB) */
+  compression?: number;
+  /** File timestamp (default: 0) */
+  fileTime?: number;
+  /** Locale ID (default: 0) */
+  locale?: number;
+  /** Encoding used when data is a string (default: 'utf-8') */
+  encoding?: BufferEncoding;
+}
+
+interface CreateFileOptions {
+  fileTime?: number;   // default: 0
+  locale?: number;     // default: 0
+  flags?: number;      // default: 0 (stored uncompressed)
+}
+
+interface AddWaveOptions {
+  flags?: number;      // default: 0
+  quality?: number;    // MPQ_WAVE_QUALITY_*, default: 1 (medium)
+}
+
+interface PatchArchiveOptions {
+  prefix?: string;
+  flags?: number;
+}
+
+/** An MPQ wildcard mask ("*.txt") or a RegExp tested against the file name */
+type FilePattern = string | RegExp;
+
+interface ExtractResult {
+  /** Archive names written to disk */
+  extracted: string[];
+  /** Archive names that were unsafe or failed to extract */
+  failed: string[];
+}
+
+interface ArchiveStats {
+  fileCount: number;
+  /** Sum of uncompressed sizes in bytes */
+  totalSize: number;
+  /** Sum of stored (compressed) sizes in bytes */
+  compressedSize: number;
+  /** compressedSize / totalSize (0 when nothing matched) */
+  compressionRatio: number;
 }
 
 interface FileInfo {
@@ -1358,7 +1321,7 @@ interface FileInfo {
 }
 ```
 
-The `FileInfo` interface is returned by `archive.findFiles()` and `archive.listFiles()` methods and contains comprehensive metadata about files in the archive.
+The `FileInfo` interface is yielded by `archive.files()` and returned by `archive.listFiles()` and contains comprehensive metadata about files in the archive.
 
 ## Exported Constants
 
@@ -1506,14 +1469,12 @@ const MPQ_COMPRESSION_ADPCM_MONO = 0x40;    // ADPCM mono compression
 const MPQ_COMPRESSION_ADPCM_STEREO = 0x80;  // ADPCM stereo compression
 const MPQ_COMPRESSION_LZMA = 0x12;          // LZMA compression
 
-// Example: Use ZLIB compression
-archive.addFileEx(
-  '/local/file.txt',
-  'file.txt',
-  MPQ_FILE_COMPRESS,
-  MPQ_COMPRESSION_ZLIB,
-  MPQ_COMPRESSION_ZLIB
-);
+// Example: Use ZLIB compression (routes through SFileAddFileEx)
+archive.addFile('/local/file.txt', 'file.txt', {
+  flags: MPQ_FILE_COMPRESS,
+  compression: MPQ_COMPRESSION_ZLIB,
+  compressionNext: MPQ_COMPRESSION_ZLIB
+});
 ```
 
 ### Archive Flags
@@ -1537,7 +1498,7 @@ const MPQ_CREATE_ARCHIVE_V3 = 0x02000000;     // MPQ v3
 const MPQ_CREATE_ARCHIVE_V4 = 0x03000000;     // MPQ v4
 
 // Example: Create archive with listfile
-archive.create('/path/to/archive.mpq', {
+const archive = Archive.create('/path/to/archive.mpq', {
   maxFileCount: 1000,
   flags: MPQ_CREATE_LISTFILE | MPQ_CREATE_ATTRIBUTES
 });
@@ -1571,7 +1532,7 @@ The low-level bindings use **exact names from StormLib.h**:
 - Interfaces are prefixed with `MPQ`: `MPQArchive`, `MPQFile`, etc.
 
 The high-level wrapper simplifies these names:
-- Binding: `SFileOpenArchive` → Wrapper: `open()`
+- Binding: `SFileOpenArchive` → Wrapper: `Archive.open()`
 - Binding: `SFileGetFileSize` → Wrapper: `getSize()`
 
 See [BINDING_NAMING_CONVENTION.md](BINDING_NAMING_CONVENTION.md) for complete details.
@@ -1581,27 +1542,31 @@ See [BINDING_NAMING_CONVENTION.md](BINDING_NAMING_CONVENTION.md) for complete de
 1. **Use `readAll()` for small files**: More efficient than multiple `read()` calls
 2. **Use `read(size)` for large files**: Better memory management for streaming
 3. **Call `compact()` after modifications**: Removes unused space and optimizes the archive
-4. **Close files and archives**: Always close resources when done to prevent memory leaks
+4. **Close files and archives**: Always close resources when done (`try/finally` or `using`) to prevent handle leaks
 5. **Batch operations**: Make all modifications before compacting for better performance
 
 ## Error Handling
 
-All methods that can fail will throw exceptions. Always use try-catch blocks:
+Methods that fail throw (or reject with) a `StormError` carrying the numeric
+StormLib `code` and its symbolic `codeName`. Close archives and files with
+`try/finally` or `using`:
 
 ```typescript
+import { Archive, StormError, StormErrorCode } from '@jamiephan/stormlib';
+
 try {
-  const archive = new Archive();
-  archive.open('/path/to/archive.mpq');
-  
+  using archive = Archive.open('/path/to/archive.mpq');
+
   if (archive.hasFile('some-file.txt')) {
-    const file = archive.openFile('some-file.txt');
+    using file = archive.openFile('some-file.txt');
     const content = file.readAll();
-    file.close();
   }
-  
-  archive.close();
 } catch (error) {
-  console.error('Error processing archive:', error);
+  if (error instanceof StormError && error.code === StormErrorCode.FileNotFound) {
+    console.error('Archive not found');
+  } else {
+    throw error;
+  }
 }
 ```
 

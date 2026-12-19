@@ -23,13 +23,11 @@ packages/
     src/            # C++ N-API bindings
     binding.gyp     # node-gyp build configuration
     thirdparty/StormLib/  # Git submodule - C++ library sources
-scripts/
-  generate-esm.js   # Creates ESM wrappers for dual-format exports
 ```
 
 ### Build Process (Critical!)
 
-The build happens in **three stages**:
+The build happens in **two stages**:
 
 1. **Native Compilation**: `node-gyp-build` compiles C++ → `.node` binaries
    - Each `binding.gyp` includes BOTH wrapper code (`src/*.cpp`) AND third-party library sources (`thirdparty/*/src/*.cpp`, inside the package)
@@ -39,22 +37,14 @@ The build happens in **three stages**:
    - `lib/bindings.ts` loads `.node` binary via `node-gyp-build()`
    - `lib/index.ts` wraps raw bindings with friendly class APIs
 
-3. **ESM Wrapper Generation**: `node ../../scripts/generate-esm.js`
-   - Creates `dist/index.mjs` + `dist/bindings.mjs` 
-   - Uses `createRequire()` pattern to re-export CommonJS as ESM
-   - Enables dual-format support without dual compilation
-
-**Run with**: `pnpm run rebuild` (runs all stages) or `pnpm build` (TypeScript + ESM only)
+**Run with**: `pnpm run rebuild` (both stages) or `pnpm build` (TypeScript only)
 
 ### Module System Design
 
-**Intentional dual-format strategy**:
+**CommonJS only, importable from ESM**:
 - Native bindings compile once to CommonJS (`.node` files are inherently CJS)
 - TypeScript wraps bindings in CJS format (`dist/index.js`)
-- `generate-esm.js` creates lightweight ESM wrappers that `require()` the CJS build
-- `package.json` exports map both formats via conditional exports
-
-**Why not native ESM?** Native addons require CommonJS `require()` - ESM wrappers bridge the gap.
+- ESM consumers `import { Storage } from '@jamiephan/casclib'` directly: Node's CJS named-export detection recognises tsc's export pattern, so no `.mjs` wrapper is needed (guarded by `test/esm.test.ts`)
 
 ## Development Workflows
 
@@ -71,7 +61,7 @@ pnpm run rebuild  # Compiles native addons + TypeScript
 
 **TypeScript API changes** (lib/\*.ts):
 ```bash
-pnpm build  # Just TypeScript + ESM wrapper
+pnpm build  # Just TypeScript
 ```
 
 **Native binding changes** (src/\*.cpp, binding.gyp):
@@ -127,8 +117,8 @@ pnpm -r --filter casclib test  # Single package
 **Import errors after changes**
 → Forgot to run build: `pnpm build` (TypeScript) or `pnpm run rebuild` (native)
 
-**ESM imports broken**
-→ Missing `.mjs` files: `node ../../scripts/generate-esm.js` ran?
+**ESM named import missing**
+→ An export in `lib/index.ts` isn't statically detectable by Node's cjs-module-lexer (e.g. computed `exports[name] = …`); `test/esm.test.ts` catches this
 
 **Platform-specific build issues**
 → Check [.github/workflows/build.yml](.github/workflows/release.yml) for required system dependencies
@@ -167,18 +157,22 @@ export interface Storage {
 }
 ```
 
-3. **Wrapper API** (`lib/index.ts`):
+3. **Wrapper API** (`lib/storage.ts` / `lib/archive.ts` / `lib/file.ts`):
 ```typescript
 methodName(arg: string): boolean {
-  return this.storage.methodName(arg);
+  return invoke(() => this.binding.methodName(arg));
 }
 ```
 
 4. **Add test** (`test/*.test.ts`):
 ```typescript
 it("should methodName correctly", () => {
-  storage.open(TEST_PATH);
-  expect(storage.methodName("test")).toBe(true);
+  const storage = Storage.open(TEST_PATH);
+  try {
+    expect(storage.methodName("test")).toBe(true);
+  } finally {
+    storage.close();
+  }
 });
 ```
 
@@ -198,18 +192,21 @@ TypeScript wrappers let exceptions propagate (no try-catch unless adding value).
 
 ### Resource Management
 
-Native resources (handles) require explicit cleanup:
+Wrapper objects are open from the moment a static factory returns them
+(`Storage.open`, `Storage.openOnlineAsync`, `Archive.open`, `Archive.create`, ...)
+and need explicit cleanup:
 ```typescript
-const storage = new CascStorage();
+using storage = Storage.open('/path');   // closed at end of scope
+// or
+const archive = Archive.open('/path/map.w3x');
 try {
-  storage.open('/path');
   // ... operations ...
 } finally {
-  storage.close();  // Always clean up!
+  archive.close();
 }
 ```
 
-Pattern: Classes with `open()` need `close()`. Document in method JSDoc.
+There is no unopened state and no instance `open()`; `isOpen` only turns false after `close()`.
 
 ## CI/CD Notes
 
@@ -224,7 +221,6 @@ Pattern: Classes with `open()` need `close()`. Document in method JSDoc.
 ## Key Files
 
 - [packages/\*/binding.gyp](packages/casclib/binding.gyp) - Native build config (includes third-party sources)
-- [scripts/generate-esm.js](scripts/generate-esm.js) - ESM wrapper generator
 - [packages/\*/lib/bindings.ts](packages/casclib/lib/bindings.ts) - Raw N-API interface definitions
 - [packages/\*/lib/index.ts](packages/casclib/lib/index.ts) - User-facing wrapper classes
 - [.github/workflows/build.yml](.github/workflows/build.yml) - Multi-platform CI configuration

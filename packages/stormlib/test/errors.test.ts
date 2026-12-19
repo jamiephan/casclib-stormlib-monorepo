@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { StormError, StormErrorCode } from "../lib";
 import { invoke, invokeAsync } from "../lib/errors";
 
@@ -69,33 +69,22 @@ describe("StormError", () => {
     });
 
     it("invokeAsync resolves with the promise value on success", async () => {
-      await expect(invokeAsync(Promise.resolve("ok"))).resolves.toBe("ok");
+      await expect(invokeAsync(() => Promise.resolve("ok"))).resolves.toBe("ok");
+    });
+
+    it("invokeAsync translates synchronous throws from the starter", async () => {
+      await expect(
+        invokeAsync(() => {
+          throw { message: "busy", code: 6, codeName: "ERROR_INVALID_HANDLE" };
+        })
+      ).rejects.toBeInstanceOf(StormError);
     });
 
     it("invokeAsync translates native-shaped rejections", async () => {
-      const rejection = Promise.reject({ message: "boom", code: 2, codeName: "ERROR_FILE_NOT_FOUND" });
-      await expect(invokeAsync(rejection)).rejects.toBeInstanceOf(StormError);
+      await expect(
+        invokeAsync(() => Promise.reject({ message: "boom", code: 2, codeName: "ERROR_FILE_NOT_FOUND" }))
+      ).rejects.toBeInstanceOf(StormError);
     });
   });
 });
 
-describe("dispose.ts Symbol.dispose polyfill", () => {
-  it("defines Symbol.dispose when the runtime doesn't already have it", async () => {
-    // Symbol.dispose itself is a non-configurable, non-writable property on
-    // the real Symbol object, so it cannot be deleted to simulate an older
-    // runtime. Swap the global Symbol binding (which IS writable) for a
-    // stand-in that lacks .dispose instead.
-    const RealSymbol = (globalThis as any).Symbol;
-    const fakeSymbol: any = (...args: unknown[]) => RealSymbol(...args);
-    fakeSymbol.for = RealSymbol.for.bind(RealSymbol);
-    (globalThis as any).Symbol = fakeSymbol;
-    vi.resetModules();
-    try {
-      const { kDispose } = await import("../lib/dispose.js");
-      expect(fakeSymbol.dispose).toBe(kDispose);
-    } finally {
-      (globalThis as any).Symbol = RealSymbol;
-      vi.resetModules();
-    }
-  });
-});

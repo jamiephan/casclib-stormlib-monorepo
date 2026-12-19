@@ -29,6 +29,10 @@ Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
   exports.Set("SErrGetLastError", Napi::Function::New(env, JsSErrGetLastError));
   exports.Set("SErrSetLastError", Napi::Function::New(env, JsSErrSetLastError));
 
+  // Version constants straight from the compiled StormLib.h
+  exports.Set("STORMLIB_VERSION", Napi::Number::New(env, STORMLIB_VERSION));
+  exports.Set("STORMLIB_VERSION_STRING", Napi::String::New(env, STORMLIB_VERSION_STRING));
+
   return exports;
 }
 

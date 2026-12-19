@@ -9,13 +9,21 @@
  */
 
 // High-level API
-export { Archive, withArchive, withArchiveAsync } from './archive';
+export { Archive } from './archive';
 export type {
   ArchiveOpenOptions,
   ArchiveCreateOptions,
   FileOpenOptions,
+  ReadFileOptions,
+  FileArchiveOpenOptions,
   AddFileOptions,
-  AddBufferOptions
+  WriteFileOptions,
+  CreateFileOptions,
+  AddWaveOptions,
+  PatchArchiveOptions,
+  FilePattern,
+  ExtractResult,
+  ArchiveStats
 } from './archive';
 export { File } from './file';
 export { StormError, StormErrorCode } from './errors';
@@ -27,14 +35,12 @@ export * from './bindings';
 export * from './constants';
 
 // Default export
-import { Archive, withArchive, withArchiveAsync } from './archive';
+import { Archive } from './archive';
 import { File } from './file';
 import { StormError } from './errors';
 
 export default {
   Archive,
   File,
-  StormError,
-  withArchive,
-  withArchiveAsync
+  StormError
 };

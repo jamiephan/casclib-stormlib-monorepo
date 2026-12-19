@@ -1,11 +1,14 @@
 /**
  * StormLib Constants
- * These constants match the original StormLib API
+ * These constants match the original StormLib API. The version comes from the
+ * compiled StormLib.h via the native addon; the rest are mirrored by hand and
+ * checked against StormLib.h by test/constants.test.ts.
  */
+import { native } from './bindings';
 
 // StormLib Version
-export const STORMLIB_VERSION = 0x0929;
-export const STORMLIB_VERSION_STRING = '9.41';
+export const STORMLIB_VERSION: number = native.STORMLIB_VERSION;
+export const STORMLIB_VERSION_STRING: string = native.STORMLIB_VERSION_STRING;
 
 // Archive IDs
 export const ID_MPQ = 0x1A51504D;

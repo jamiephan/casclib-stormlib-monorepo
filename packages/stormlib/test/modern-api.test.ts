@@ -1,5 +1,5 @@
-import { describe, it, test, expect, beforeAll, afterAll } from 'vitest';
-import { Archive, StormError, withArchiveAsync } from "../lib";
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Archive, StormError } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -104,24 +104,24 @@ describe("Async file operations", () => {
     }
   });
 
-  it("withArchiveAsync closes the archive after the callback resolves", async () => {
-    const archivePath = buildArchive("with-archive-async", { "data.txt": content });
-    let captured: Archive | undefined;
-    const text = await withArchiveAsync(async a => {
-      captured = a;
-      await a.openAsync(archivePath);
-      return (await a.readFileAsync("data.txt")).toString();
-    });
+  it("openAsync + readFileAsync + try/finally closes the archive after the read resolves", async () => {
+    const archivePath = buildArchive("open-async-finally", { "data.txt": content });
+    const archive = await Archive.openAsync(archivePath);
+    let text: string;
+    try {
+      text = await archive.readFileAsync("data.txt", "utf-8");
+    } finally {
+      archive.close();
+    }
     expect(text).toBe(content);
-    expect(captured!.isOpen).toBe(false);
+    expect(archive.isOpen).toBe(false);
   });
 });
 
 describe("StormError", () => {
   it("sync open failure throws StormError with code and codeName", () => {
-    const archive = new Archive();
     try {
-      archive.open(path.join(getTestDir("storm-error"), "missing.mpq"));
+      Archive.open(path.join(getTestDir("storm-error"), "missing.mpq"));
       expect.unreachable("expected open() to throw");
     } catch (err) {
       expect(err).toBeInstanceOf(StormError);
@@ -132,9 +132,8 @@ describe("StormError", () => {
   });
 
   it("async open failure rejects with StormError", async () => {
-    const archive = new Archive();
     await expect(
-      archive.openAsync(path.join(getTestDir("storm-error"), "missing.mpq"))
+      Archive.openAsync(path.join(getTestDir("storm-error"), "missing.mpq"))
     ).rejects.toBeInstanceOf(StormError);
   });
 
@@ -163,6 +162,58 @@ describe("Iteration", () => {
 
       const viaIterator = [...archive].map(f => f.name);
       expect(viaIterator).toEqual(expect.arrayContaining(["a.txt", "b.txt", "sub/c.txt"]));
+    } finally {
+      archive.close();
+    }
+  });
+});
+
+describe("Busy handles (pending async operation)", () => {
+  it("rejects calls on a file while its async read is pending", async () => {
+    const archivePath = buildArchive("busy-file", { "a.txt": "x".repeat(64 * 1024) });
+    const archive = Archive.open(archivePath);
+    try {
+      const file = archive.openFile("a.txt");
+      const pending = file.readAllAsync();
+      // The worker thread owns the handle until the Promise settles.
+      expect(() => file.close()).toThrow(/pending async operation/);
+      expect(() => file.getSize()).toThrow(/pending async operation/);
+      expect(() => file.getSize()).toThrow(StormError);
+      try { file.getSize(); } catch (err) {
+        expect((err as StormError).codeName).toBe("ERROR_CAN_NOT_COMPLETE");
+      }
+      expect((await pending).length).toBe(64 * 1024);
+      expect(file.close()).toBe(true);
+    } finally {
+      archive.close();
+    }
+  });
+
+  it("rejects calls on an archive while an async extract is pending", async () => {
+    const archivePath = buildArchive("busy-archive", { "a.txt": "hello" });
+    const archive = Archive.open(archivePath);
+    try {
+      const out = path.join(getTestDir("busy-archive"), "out.txt");
+      const pending = archive.extractFileAsync("a.txt", out);
+      expect(() => archive.close()).toThrow(/pending async operation/);
+      expect(() => archive.hasFile("a.txt")).toThrow(/pending async operation/);
+      await pending;
+      expect(fs.readFileSync(out, "utf8")).toBe("hello");
+      expect(archive.hasFile("a.txt")).toBe(true);
+    } finally {
+      archive.close();
+    }
+  });
+
+  it("async failures carry the same message suffix as sync ones", async () => {
+    const archivePath = buildArchive("busy-errors", { "a.txt": "hello" });
+    const archive = Archive.open(archivePath);
+    try {
+      const err = await archive
+        .extractFileAsync("missing.txt", path.join(getTestDir("busy-errors"), "x"))
+        .catch(e => e);
+      expect(err).toBeInstanceOf(StormError);
+      expect(err.message).toMatch(/StormError=\d+ \w+, errno=/);
     } finally {
       archive.close();
     }

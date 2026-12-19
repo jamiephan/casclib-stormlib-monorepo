@@ -85,6 +85,7 @@ private:
   HANDLE hMpq;
   bool isOpen;
   bool owned = true;
+  int pendingOps = 0;  // async workers currently using hMpq (see native_handle.h)
 };
 
 #endif // STORMLIB_ARCHIVE_H

@@ -30,6 +30,8 @@ private:
   Napi::Value FindFirstFile(const Napi::CallbackInfo& info);
   Napi::Value FindNextFile(const Napi::CallbackInfo& info);
   Napi::Value FindClose(const Napi::CallbackInfo& info);
+  Napi::Value FindFiles(const Napi::CallbackInfo& info);
+  void CloseLegacyFind();
   
   // Encryption key methods
   Napi::Value AddEncryptionKey(const Napi::CallbackInfo& info);
@@ -41,9 +43,10 @@ private:
 
   // Member variables
   HANDLE hStorage;
-  HANDLE hFind;
+  HANDLE hFind;      // cursor for the stateful CascFindFirstFile/NextFile/Close trio
   bool isOpen;
   bool isFindOpen;
+  int pendingOps = 0;  // async workers currently using this storage (see native_handle.h)
 };
 
 #endif // CASCLIB_STORAGE_H

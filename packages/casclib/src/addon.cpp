@@ -2,6 +2,7 @@
 #include <string>
 #include "storage.h"
 #include "file.h"
+#include "find.h"
 #include "errors.h"
 #include "CascLib.h"
 #include "CascCommon.h"
@@ -115,6 +116,9 @@ Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
   // Initialize File class  
   CascFile::Init(env, exports);
 
+  // Initialize Find class (independent searches returned by Storage.findFiles)
+  CascFind::Init(env, exports);
+
   // Export utility functions
   exports.Set("CascOpenLocalFile", Napi::Function::New(env, OpenLocalFile));
   exports.Set("GetCascError", Napi::Function::New(env, GetError));
@@ -126,6 +130,7 @@ Napi::Object InitAll(Napi::Env env, Napi::Object exports) {
 
   // Export version constants
   exports.Set("CASCLIB_VERSION", Napi::Number::New(env, CASCLIB_VERSION));
+  exports.Set("CASCLIB_VERSION_STRING", Napi::String::New(env, CASCLIB_VERSION_STRING));
 
   // Export file positioning constants
   #ifdef _WIN32

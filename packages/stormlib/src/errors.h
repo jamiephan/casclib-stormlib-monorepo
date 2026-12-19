@@ -8,8 +8,11 @@
 // Human-readable name for a StormLib error code (e.g. ERROR_FILE_NOT_FOUND).
 const char* StormErrorName(uint32_t code);
 
-// Legacy suffix string " (StormError=N NAME, errno=...)" appended to messages.
+// Suffix " (StormError=N NAME, errno=E text)" appended to every error message.
+// The no-argument form reads the current thread's SErrGetLastError()/errno;
+// async workers capture both on the worker thread and pass them in explicitly.
 std::string FormatStormError();
+std::string FormatStormError(uint32_t code, int errnoValue);
 
 // Build a JS Error carrying structured error info:
 //   err.code     - numeric StormLib error code

@@ -9,8 +9,15 @@
  */
 
 // High-level API
-export { Storage, withStorage, withStorageAsync } from './storage';
-export type { StorageOpenOptions, FileInfo, FileOpenOptions } from './storage';
+export { Storage } from './storage';
+export type {
+  StorageOpenOptions,
+  FileInfo,
+  FileOpenOptions,
+  ReadFileOptions,
+  FilePattern,
+  ExtractResult
+} from './storage';
 export { File } from './file';
 export { CascError, CascErrorCode } from './errors';
 
@@ -21,14 +28,12 @@ export * from './bindings';
 export * from './constants';
 
 // Default export
-import { Storage, withStorage, withStorageAsync } from './storage';
+import { Storage } from './storage';
 import { File } from './file';
 import { CascError } from './errors';
 
 export default {
   Storage,
   File,
-  CascError,
-  withStorage,
-  withStorageAsync
+  CascError
 };

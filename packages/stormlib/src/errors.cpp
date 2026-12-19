@@ -27,10 +27,14 @@ const char* StormErrorName(uint32_t code) {
   return "UNKNOWN";
 }
 
-std::string FormatStormError() {
-  DWORD code = SErrGetLastError();
+std::string FormatStormError(uint32_t code, int errnoValue) {
   return " (StormError=" + std::to_string(code) + " " + StormErrorName(code) +
-         ", errno=" + std::to_string(errno) + " " + strerror(errno) + ")";
+         ", errno=" + std::to_string(errnoValue) + " " + strerror(errnoValue) + ")";
+}
+
+std::string FormatStormError() {
+  int errnoValue = errno;
+  return FormatStormError(SErrGetLastError(), errnoValue);
 }
 
 Napi::Error MakeStormError(Napi::Env env, const std::string& message, uint32_t code) {

@@ -29,10 +29,14 @@ const char* CascErrorName(uint32_t code) {
   return "UNKNOWN";
 }
 
-std::string FormatCascError() {
-  DWORD code = GetCascError();
+std::string FormatCascError(uint32_t code, int errnoValue) {
   return " (CascError=" + std::to_string(code) + " " + CascErrorName(code) +
-         ", errno=" + std::to_string(errno) + " " + strerror(errno) + ")";
+         ", errno=" + std::to_string(errnoValue) + " " + strerror(errnoValue) + ")";
+}
+
+std::string FormatCascError() {
+  int errnoValue = errno;
+  return FormatCascError(GetCascError(), errnoValue);
 }
 
 Napi::Error MakeCascError(Napi::Env env, const std::string& message, uint32_t code) {

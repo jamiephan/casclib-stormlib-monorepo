@@ -6,7 +6,6 @@ import {
   FileInfo
 } from './bindings';
 import { invoke, invokeAsync } from './errors';
-import { kDispose } from './dispose';
 import { File } from './file';
 import { MPQ_FILE_COMPRESS, MPQ_FILE_REPLACEEXISTING, MPQ_COMPRESSION_ZLIB } from './constants';
 
@@ -14,7 +13,7 @@ import { MPQ_FILE_COMPRESS, MPQ_FILE_REPLACEEXISTING, MPQ_COMPRESSION_ZLIB } fro
  * Options for opening an MPQ archive
  */
 export interface ArchiveOpenOptions {
-  /** Flags for opening the archive */
+  /** Flags for opening the archive (MPQ_OPEN_* / STREAM_FLAG_*) */
   flags?: number;
 }
 
@@ -22,9 +21,9 @@ export interface ArchiveOpenOptions {
  * Options for creating an MPQ archive
  */
 export interface ArchiveCreateOptions {
-  /** Maximum number of files the archive can contain */
+  /** Maximum number of files the archive can contain (default: 1000) */
   maxFileCount?: number;
-  /** Creation flags */
+  /** Creation flags (MPQ_CREATE_*) */
   flags?: number;
 }
 
@@ -34,6 +33,14 @@ export interface ArchiveCreateOptions {
 export interface FileOpenOptions {
   /** Open flags */
   flags?: number;
+}
+
+/**
+ * Options for {@link Archive.readFile}. Like `fs.readFileSync`, passing an
+ * `encoding` (or the encoding string itself) returns a string instead of a Buffer.
+ */
+export interface ReadFileOptions extends FileOpenOptions {
+  encoding?: BufferEncoding;
 }
 
 /**
@@ -47,21 +54,21 @@ export interface FileArchiveOpenOptions {
 }
 
 /**
- * Options for adding a file to archive
+ * Options for {@link Archive.addFile}
  */
 export interface AddFileOptions {
-  /** File flags (compression, encryption, etc.) */
+  /** File flags (MPQ_FILE_*: compression, encryption, ...) */
   flags?: number;
-  /** Compression method for first sector */
+  /** Compression method for the first sector (selects SFileAddFileEx) */
   compression?: number;
-  /** Compression method for subsequent sectors */
+  /** Compression method for subsequent sectors (selects SFileAddFileEx) */
   compressionNext?: number;
 }
 
 /**
- * Options for adding in-memory data to an archive
+ * Options for {@link Archive.writeFile}
  */
-export interface AddBufferOptions {
+export interface WriteFileOptions {
   /** File flags (default: MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING) */
   flags?: number;
   /** Compression method (default: MPQ_COMPRESSION_ZLIB) */
@@ -70,235 +77,281 @@ export interface AddBufferOptions {
   fileTime?: number;
   /** Locale ID (default: 0) */
   locale?: number;
+  /** Encoding used when `data` is a string (default: 'utf-8') */
+  encoding?: BufferEncoding;
 }
 
 /**
- * StormLib Archive wrapper class
- * Provides methods to interact with MPQ archive files.
+ * Options for {@link Archive.createFile}
+ */
+export interface CreateFileOptions {
+  /** File timestamp (default: 0) */
+  fileTime?: number;
+  /** Locale ID (default: 0) */
+  locale?: number;
+  /** File flags, MPQ_FILE_* (default: 0, stored uncompressed) */
+  flags?: number;
+}
+
+/**
+ * Options for {@link Archive.addWave}
+ */
+export interface AddWaveOptions {
+  /** File flags, MPQ_FILE_* (default: 0) */
+  flags?: number;
+  /** MPQ_WAVE_QUALITY_* (default: 1, MPQ_WAVE_QUALITY_MEDIUM) */
+  quality?: number;
+}
+
+/**
+ * Options for {@link Archive.openPatchArchive}
+ */
+export interface PatchArchiveOptions {
+  /** Patch path prefix */
+  prefix?: string;
+  /** Open flags */
+  flags?: number;
+}
+
+/** Which files to enumerate: an MPQ wildcard mask (`"*.txt"`) or a RegExp tested against `name`. */
+export type FilePattern = string | RegExp;
+
+/** Result of {@link Archive.extractFiles}. */
+export interface ExtractResult {
+  /** Archive names written to disk */
+  extracted: string[];
+  /** Archive names that were unsafe or failed to extract */
+  failed: string[];
+}
+
+/** Totals from {@link Archive.getStats}. */
+export interface ArchiveStats {
+  fileCount: number;
+  /** Sum of uncompressed sizes in bytes */
+  totalSize: number;
+  /** Sum of stored (compressed) sizes in bytes */
+  compressedSize: number;
+  /** compressedSize / totalSize (0 when nothing matched) */
+  compressionRatio: number;
+}
+
+/**
+ * An open MPQ archive.
  *
- * Prefer the static factories, which return an already-opened archive:
+ * Obtain one from a static factory; an Archive is open from the moment it
+ * exists until `close()` (or the end of a `using` block):
  * ```typescript
- * const archive = Archive.open('/path/to/war3map.w3x');
- * const fresh   = Archive.create('/tmp/new.mpq', { maxFileCount: 100 });
+ * using archive = Archive.open('/path/to/war3map.w3x');
+ * using fresh   = Archive.create('/tmp/new.mpq', { maxFileCount: 100 });
  * ```
  */
 export class Archive {
-  private archive: MPQArchive;
-  private opened = false;
+  private readonly archive: MPQArchive;
+  private closed = false;
 
   /**
-   * @param archive - @internal — wraps an already-open native archive (used
-   * by `openFileArchive()` / `openFileArchiveAsync()`). Omit to create a
-   * fresh, unopened Archive via the usual `open()`/`create()` calls.
+   * Wrap an already-open low-level binding. Use the static factories
+   * instead unless you are supplying your own `MPQArchive` implementation.
    */
-  constructor(archive?: MPQArchive) {
-    this.archive = archive ?? new MPQArchiveBinding();
-    this.opened = archive !== undefined;
+  constructor(archive: MPQArchive) {
+    this.archive = archive;
   }
 
   // ---------------------------------------------------------------------------
-  // Static factories and locale
+  // Opening, locale
   // ---------------------------------------------------------------------------
 
-  /**
-   * Open an MPQ archive and return the opened Archive.
-   * @param archivePath - Path to the MPQ archive file
-   * @param options - Optional opening options
-   */
+  /** Open an existing MPQ archive. */
   static open(archivePath: string, options?: ArchiveOpenOptions): Archive {
-    const archive = new Archive();
-    archive.open(archivePath, options);
-    return archive;
+    const binding = new MPQArchiveBinding();
+    invoke(() => binding.SFileOpenArchive(archivePath, options?.flags ?? 0));
+    return new Archive(binding);
   }
 
-  /**
-   * Open an MPQ archive on a worker thread (does not block the event loop).
-   * @param archivePath - Path to the MPQ archive file
-   * @param options - Optional opening options
-   */
+  /** Open an existing MPQ archive on a worker thread (does not block the event loop). */
   static async openAsync(archivePath: string, options?: ArchiveOpenOptions): Promise<Archive> {
-    const archive = new Archive();
-    await archive.openAsync(archivePath, options);
-    return archive;
+    const binding = new MPQArchiveBinding();
+    await invokeAsync(() => binding.openAsync(archivePath, options?.flags ?? 0));
+    return new Archive(binding);
   }
 
-  /**
-   * Create a new MPQ archive and return the opened Archive.
-   * @param archivePath - Path for the new archive
-   * @param options - Optional creation options
-   */
+  /** Create a new, empty MPQ archive (overwrites an existing file). */
   static create(archivePath: string, options?: ArchiveCreateOptions): Archive {
-    const archive = new Archive();
-    archive.create(archivePath, options);
-    return archive;
+    const binding = new MPQArchiveBinding();
+    invoke(() => binding.SFileCreateArchive(archivePath, options?.maxFileCount ?? 1000, options?.flags ?? 0));
+    return new Archive(binding);
   }
 
-  /**
-   * Get the current locale setting
-   * This is a static method that affects all archive operations
-   */
+  /** The process-wide locale StormLib uses when opening files. */
   static getLocale(): number {
     return MPQArchiveBinding.SFileGetLocale();
   }
 
   /**
-   * Set the locale for archive operations
-   * This is a static method that affects all archive operations
-   * @param locale - The locale ID to set
+   * Set the process-wide locale StormLib uses when opening files.
    * @returns The locale ID that is now in effect
    */
   static setLocale(locale: number): number {
     return MPQArchiveBinding.SFileSetLocale(locale);
   }
 
-  // ---------------------------------------------------------------------------
-  // Open / create / close
-  // ---------------------------------------------------------------------------
-
-  /** Whether the archive is currently open. */
+  /** False once `close()` has succeeded. */
   get isOpen(): boolean {
-    return this.opened;
+    return !this.closed;
   }
 
   /**
-   * Open an MPQ archive at the specified path
-   * @param archivePath - Path to the MPQ archive file
-   * @param options - Optional opening options
-   */
-  open(archivePath: string, options?: ArchiveOpenOptions): void {
-    invoke(() => this.archive.SFileOpenArchive(archivePath, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Open an MPQ archive on a worker thread (does not block the event loop).
-   * @param archivePath - Path to the MPQ archive file
-   * @param options - Optional opening options
-   */
-  async openAsync(archivePath: string, options?: ArchiveOpenOptions): Promise<void> {
-    await invokeAsync(this.archive.openAsync(archivePath, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Create a new MPQ archive
-   * @param archivePath - Path for the new archive
-   * @param options - Optional creation options
-   */
-  create(archivePath: string, options?: ArchiveCreateOptions): void {
-    invoke(() => this.archive.SFileCreateArchive(archivePath, options?.maxFileCount || 1000, options?.flags || 0));
-    this.opened = true;
-  }
-
-  /**
-   * Close the MPQ archive
+   * Close the archive. Files and nested archives opened from it stay usable
+   * until they are closed themselves (StormLib reference-counts the archive).
+   * Throws if an async operation on this archive is still pending.
+   * @returns false if it was already closed
    */
   close(): boolean {
-    this.opened = false;
-    return this.archive.SFileCloseArchive();
+    const wasOpen = invoke(() => this.archive.SFileCloseArchive());
+    this.closed = true;
+    return wasOpen;
   }
 
-  /**
-   * Flush any pending changes to disk
-   * @returns true if successful
-   */
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
+  /** Write pending changes to disk. */
   flush(): boolean {
     return invoke(() => this.archive.SFileFlushArchive());
   }
 
-  /**
-   * Compact the archive to remove unused space
-   * @returns true if successful
-   */
+  /** Rebuild the archive to reclaim space from deleted/replaced files. */
   compact(): boolean {
     return invoke(() => this.archive.SFileCompactArchive());
   }
 
   // ---------------------------------------------------------------------------
-  // File access
+  // Single files
   // ---------------------------------------------------------------------------
 
-  /**
-   * Open a file from the archive
-   * @param filename - Name of the file to open
-   * @param options - Optional opening options
-   * @returns A File object
-   */
+  /** Open a file for streaming reads. Close it when done. */
   openFile(filename: string, options?: FileOpenOptions): File {
-    const file = invoke(() => this.archive.SFileOpenFileEx(filename, options?.flags || 0));
+    const file = invoke(() => this.archive.SFileOpenFileEx(filename, options?.flags ?? 0));
     return new File(file);
   }
 
   /**
    * Open an MPQ archive that is itself stored as a file inside this archive
    * (a nested/embedded archive). The returned Archive owns an independent
-   * handle — close it separately from the archive it was opened from.
-   * @param fileName - Name of the nested archive file within this archive
-   * @param options - Optional priority and open flags
-   * @returns A new, independently-owned Archive for the nested MPQ
+   * handle; close it separately from this one.
    */
   openFileArchive(fileName: string, options?: FileArchiveOpenOptions): Archive {
     const nested = invoke(() => this.archive.SFileOpenFileArchive(
-      fileName, options?.priority || 0, options?.flags || 0
+      fileName, options?.priority ?? 0, options?.flags ?? 0
     ));
     return new Archive(nested);
   }
 
-  /**
-   * Open a nested MPQ archive on a worker thread (does not block the event loop).
-   * @param fileName - Name of the nested archive file within this archive
-   * @param options - Optional priority and open flags
-   * @returns A new, independently-owned Archive for the nested MPQ
-   */
+  /** Like {@link Archive.openFileArchive}, on a worker thread. */
   async openFileArchiveAsync(fileName: string, options?: FileArchiveOpenOptions): Promise<Archive> {
-    const nested = await invokeAsync(this.archive.openFileArchiveAsync(
-      fileName, options?.priority || 0, options?.flags || 0
+    const nested = await invokeAsync(() => this.archive.openFileArchiveAsync(
+      fileName, options?.priority ?? 0, options?.flags ?? 0
     ));
     return new Archive(nested);
   }
 
-  /**
-   * Check if a file exists in the archive
-   * @param filename - Name of the file
-   * @returns true if file exists, false otherwise
-   */
+  /** Whether the archive contains a file with this name. */
   hasFile(filename: string): boolean {
     return invoke(() => this.archive.SFileHasFile(filename));
   }
 
   /**
-   * Alias for hasFile — symmetry with casclib's Storage.fileExists().
+   * Read a whole file. Returns a Buffer, or a string when an encoding is given
+   * (same convention as `fs.readFileSync`).
+   * @example
+   * ```typescript
+   * const bytes = archive.readFile('war3map.j');
+   * const text  = archive.readFile('war3map.j', 'utf-8');
+   * const json  = JSON.parse(archive.readFile('data.json', 'utf-8'));
+   * ```
    */
-  fileExists(filename: string): boolean {
-    return this.hasFile(filename);
+  readFile(filename: string, options?: FileOpenOptions & { encoding?: undefined }): Buffer;
+  readFile(filename: string, options: BufferEncoding | (ReadFileOptions & { encoding: BufferEncoding })): string;
+  readFile(filename: string, options?: BufferEncoding | ReadFileOptions): Buffer | string;
+  readFile(filename: string, options?: BufferEncoding | ReadFileOptions): Buffer | string {
+    const opts = normalizeReadOptions(options);
+    using file = this.openFile(filename, opts);
+    return decode(file.readAll(), opts.encoding);
   }
 
   /**
-   * Extract a file from the archive to disk
-   * @param source - Source filename in archive
-   * @param destination - Destination path on disk
+   * Read a whole file on a worker thread (does not block the event loop).
+   * Same return convention as {@link Archive.readFile}.
+   */
+  readFileAsync(filename: string, options?: FileOpenOptions & { encoding?: undefined }): Promise<Buffer>;
+  readFileAsync(filename: string, options: BufferEncoding | (ReadFileOptions & { encoding: BufferEncoding })): Promise<string>;
+  readFileAsync(filename: string, options?: BufferEncoding | ReadFileOptions): Promise<Buffer | string>;
+  async readFileAsync(filename: string, options?: BufferEncoding | ReadFileOptions): Promise<Buffer | string> {
+    const opts = normalizeReadOptions(options);
+    using file = this.openFile(filename, opts);
+    return decode(await file.readAllAsync(), opts.encoding);
+  }
+
+  /**
+   * Write in-memory data (Buffer or string) as a file in the archive:
+   * the createFile → write → finish sequence, without a temp file on disk.
+   * By default the file is zlib-compressed and replaces an existing one.
+   * @returns true if successful
+   *
+   * @example
+   * ```typescript
+   * archive.writeFile('data/blob.bin', Buffer.from([1, 2, 3]));
+   * archive.writeFile('readme.txt', 'hello');
+   * ```
+   */
+  writeFile(archiveName: string, data: Buffer | string, options?: WriteFileOptions): boolean {
+    const buffer = typeof data === 'string' ? Buffer.from(data, options?.encoding ?? 'utf-8') : data;
+    const file = this.createFile(archiveName, buffer.length, {
+      fileTime: options?.fileTime,
+      locale: options?.locale,
+      flags: options?.flags ?? (MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING)
+    });
+    try {
+      if (buffer.length > 0) {
+        file.write(buffer, options?.compression ?? MPQ_COMPRESSION_ZLIB);
+      }
+      return file.finish();
+    } catch (err) {
+      try { file.close(); } catch { /* best effort on failure */ }
+      throw err;
+    }
+  }
+
+  /**
+   * Create a file for streaming writes: call `write()` until `fileSize`
+   * bytes are written, then `finish()`. For in-memory data use
+   * {@link Archive.writeFile}.
+   * @param fileSize - Exact size of the data that will be written
+   */
+  createFile(filename: string, fileSize: number, options?: CreateFileOptions): File {
+    const file = invoke(() => this.archive.SFileCreateFile(
+      filename, options?.fileTime ?? 0, fileSize, options?.locale ?? 0, options?.flags ?? 0
+    ));
+    return new File(file);
+  }
+
+  /**
+   * Extract a file to disk.
    * @returns true if successful
    */
   extractFile(source: string, destination: string): boolean {
     return invoke(() => this.archive.SFileExtractFile(source, destination));
   }
 
-  /**
-   * Extract a file from the archive to disk on a worker thread
-   * (does not block the event loop).
-   * @param source - Source filename in archive
-   * @param destination - Destination path on disk
-   * @returns true if successful
-   */
+  /** Like {@link Archive.extractFile}, on a worker thread. */
   extractFileAsync(source: string, destination: string): Promise<boolean> {
-    return invokeAsync(this.archive.extractFileAsync(source, destination));
+    return invokeAsync(() => this.archive.extractFileAsync(source, destination));
   }
 
   /**
-   * Add a file to the archive with default compression
-   * @param sourcePath - Path to the file on disk
-   * @param archiveName - Name for the file in the archive
-   * @param options - Optional add file options
+   * Add a file from disk. Giving `compression`/`compressionNext` uses
+   * `SFileAddFileEx`; otherwise `SFileAddFile` applies StormLib's defaults.
    * @returns true if successful
    */
   addFile(sourcePath: string, archiveName: string, options?: AddFileOptions): boolean {
@@ -306,571 +359,243 @@ export class Archive {
       return invoke(() => this.archive.SFileAddFileEx(
         sourcePath,
         archiveName,
-        options.flags || 0,
-        options.compression || 0,
-        options.compressionNext || 0
+        options.flags ?? 0,
+        options.compression ?? 0,
+        options.compressionNext ?? 0
       ));
     }
     return invoke(() => this.archive.SFileAddFile(sourcePath, archiveName, options?.flags));
   }
 
   /**
-   * Add a file to the archive with explicit compression settings
-   * @param sourcePath - Path to the file on disk
-   * @param archiveName - Name for the file in the archive
-   * @param flags - File flags (compression, encryption, etc.)
-   * @param compression - Compression method for first sector
-   * @param compressionNext - Compression method for subsequent sectors
+   * Add a WAVE file from disk with lossy ADPCM compression.
    * @returns true if successful
    */
-  addFileEx(
-    sourcePath: string,
-    archiveName: string,
-    flags: number,
-    compression: number,
-    compressionNext: number
-  ): boolean {
-    return invoke(() => this.archive.SFileAddFileEx(sourcePath, archiveName, flags, compression, compressionNext));
+  addWave(sourcePath: string, archiveName: string, options?: AddWaveOptions): boolean {
+    return invoke(() => this.archive.SFileAddWave(sourcePath, archiveName, options?.flags ?? 0, options?.quality ?? 1));
   }
 
-  /**
-   * Remove a file from the archive
-   * @param filename - Name of the file to remove
-   * @returns true if successful
-   */
+  /** Remove a file. */
   removeFile(filename: string): boolean {
     return invoke(() => this.archive.SFileRemoveFile(filename));
   }
 
-  /**
-   * Rename a file in the archive
-   * @param oldName - Current filename
-   * @param newName - New filename
-   * @returns true if successful
-   */
+  /** Rename a file. */
   renameFile(oldName: string, newName: string): boolean {
     return invoke(() => this.archive.SFileRenameFile(oldName, newName));
   }
 
-  /**
-   * Create a new file in the archive for writing
-   * @param filename - Name of the file to create
-   * @param fileTime - File timestamp
-   * @param fileSize - Size of the file
-   * @param locale - Locale ID (default: 0)
-   * @param flags - File flags (default: compressed and encrypted)
-   * @returns File object for writing
-   */
-  createFile(filename: string, fileTime: number, fileSize: number, locale: number = 0, flags?: number): File {
-    const file = invoke(() => this.archive.SFileCreateFile(filename, fileTime, fileSize, locale, flags || 0));
-    return new File(file);
-  }
-
-  /**
-   * Add a wave file to the archive with compression
-   * @param sourcePath - Path to the wave file on disk
-   * @param archiveName - Name for the file in the archive
-   * @param flags - File flags (default: compressed and encrypted)
-   * @param quality - Compression quality (default: 1)
-   * @returns true if successful
-   */
-  addWave(sourcePath: string, archiveName: string, flags?: number, quality: number = 1): boolean {
-    return invoke(() => this.archive.SFileAddWave(sourcePath, archiveName, flags || 0, quality));
-  }
-
   // ---------------------------------------------------------------------------
-  // Archive info / attributes
+  // Many files
   // ---------------------------------------------------------------------------
 
   /**
-   * Get the maximum number of files the archive can contain
-   * @returns Maximum file count
+   * Iterate files. A string pattern is an MPQ wildcard mask filtered
+   * natively; a RegExp is tested against each `name`.
+   *
+   * @example
+   * ```typescript
+   * for (const entry of archive.files('*.txt')) console.log(entry.name, entry.fileSize);
+   * for (const entry of archive.files(/\.xml$/i)) { ... }
+   * ```
    */
+  *files(pattern: FilePattern = '*'): IterableIterator<FileInfo> {
+    const match = matcher(pattern);
+    const entries = invoke(() => this.archive.SFileFindFirstFile(typeof pattern === 'string' ? pattern : '*')) ?? [];
+    for (const entry of entries) {
+      if (match(entry.name)) yield entry;
+    }
+  }
+
+  /** Iterating an Archive yields every file in it. */
+  [Symbol.iterator](): IterableIterator<FileInfo> {
+    return this.files();
+  }
+
+  /** Every file matching a pattern, as an array (empty when nothing matches). */
+  listFiles(pattern: FilePattern = '*'): FileInfo[] {
+    return [...this.files(pattern)];
+  }
+
+  /** File count and size totals for the files matching a pattern, in one enumeration. */
+  getStats(pattern: FilePattern = '*'): ArchiveStats {
+    let fileCount = 0, totalSize = 0, compressedSize = 0;
+    for (const entry of this.files(pattern)) {
+      fileCount++;
+      totalSize += entry.fileSize;
+      compressedSize += entry.compSize;
+    }
+    return { fileCount, totalSize, compressedSize, compressionRatio: totalSize ? compressedSize / totalSize : 0 };
+  }
+
+  /**
+   * Extract every file matching a pattern into a directory, preserving
+   * the archive's directory structure. Names that would escape `outputDir`
+   * and files that fail to extract are skipped and reported in `failed`.
+   *
+   * @example
+   * ```typescript
+   * const { extracted, failed } = archive.extractFiles('./out', /\.xml$/i);
+   * ```
+   */
+  extractFiles(outputDir: string, pattern: FilePattern = '*'): ExtractResult {
+    const { jobs, result } = this.planExtraction(outputDir, pattern);
+    for (const { name, destination } of jobs) {
+      try {
+        fs.mkdirSync(path.dirname(destination), { recursive: true });
+        this.extractFile(name, destination);
+        result.extracted.push(name);
+      } catch {
+        result.failed.push(name);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Like {@link Archive.extractFiles}, extracting on a worker thread without
+   * blocking the event loop. Files are extracted one at a time.
+   */
+  async extractFilesAsync(outputDir: string, pattern: FilePattern = '*'): Promise<ExtractResult> {
+    const { jobs, result } = this.planExtraction(outputDir, pattern);
+    for (const { name, destination } of jobs) {
+      try {
+        await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+        await this.extractFileAsync(name, destination);
+        result.extracted.push(name);
+      } catch {
+        result.failed.push(name);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Enumerate the matching entries and map each to a safe destination.
+   * Names that would escape outputDir are reported as failed up front.
+   */
+  private planExtraction(outputDir: string, pattern: FilePattern): {
+    jobs: { name: string; destination: string }[];
+    result: ExtractResult;
+  } {
+    const jobs: { name: string; destination: string }[] = [];
+    const result: ExtractResult = { extracted: [], failed: [] };
+    for (const { name } of this.files(pattern)) {
+      const destination = safeDestination(outputDir, name);
+      if (destination) jobs.push({ name, destination });
+      else result.failed.push(name);
+    }
+    return { jobs, result };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Archive metadata
+  // ---------------------------------------------------------------------------
+
+  /** Maximum number of files the archive can hold. */
   getMaxFileCount(): number {
     return invoke(() => this.archive.SFileGetMaxFileCount());
   }
 
-  /**
-   * Set the maximum number of files the archive can contain
-   * @param maxFileCount - New maximum file count
-   * @returns true if successful
-   */
+  /** Change the maximum number of files (rebuilds the hash table). */
   setMaxFileCount(maxFileCount: number): boolean {
     return invoke(() => this.archive.SFileSetMaxFileCount(maxFileCount));
   }
 
-  /**
-   * Get the attributes flags for the archive
-   * @returns Attributes flags
-   */
+  /** MPQ_ATTRIBUTE_* flags stored in the (attributes) file. */
   getAttributes(): number {
     return invoke(() => this.archive.SFileGetAttributes());
   }
 
-  /**
-   * Set the attributes flags for the archive
-   * @param attributes - Attributes flags to set
-   * @returns true if successful
-   */
+  /** Set the MPQ_ATTRIBUTE_* flags. */
   setAttributes(attributes: number): boolean {
     return invoke(() => this.archive.SFileSetAttributes(attributes));
   }
 
-  /**
-   * Update attributes for a specific file
-   * @param filename - Name of the file
-   * @returns true if successful
-   */
+  /** Recompute the (attributes) entry for one file. */
   updateFileAttributes(filename: string): boolean {
     return invoke(() => this.archive.SFileUpdateFileAttributes(filename));
   }
 
-  /**
-   * Get archive/file information
-   * @param infoClass - Information class to retrieve
-   * @returns Buffer containing the info data or null
-   */
+  /** Raw `SFileGetFileInfo` for an SFileInfo* class, or null. */
   getFileInfo(infoClass: number): Buffer | null {
     return invoke(() => this.archive.SFileGetFileInfo(infoClass));
   }
 
-  // ---------------------------------------------------------------------------
-  // Verification / signing
-  // ---------------------------------------------------------------------------
-
   /**
-   * Verify a file in the archive
-   * @param filename - Name of the file to verify
-   * @param flags - Verification flags (SFILE_VERIFY_*)
-   * @returns Verification result flags
+   * Verify a file's CRC32/MD5/sector checksums.
+   * @param flags - SFILE_VERIFY_* flags to check
+   * @returns VERIFY_* result flags
    */
   verifyFile(filename: string, flags: number): number {
     return invoke(() => this.archive.SFileVerifyFile(filename, flags));
   }
 
-  /**
-   * Verify the archive signature
-   * @returns Verification result code (ERROR_NO_SIGNATURE, ERROR_WEAK_SIGNATURE_OK, etc.)
-   */
+  /** Verify the archive signature; returns ERROR_NO_SIGNATURE, ERROR_WEAK_SIGNATURE_OK, ... */
   verifyArchive(): number {
     return invoke(() => this.archive.SFileVerifyArchive());
   }
 
-  /**
-   * Sign the archive with a digital signature
-   * @param signatureType - Type of signature to apply
-   * @returns true if successful
-   */
+  /** Sign the archive. */
   signArchive(signatureType: number = 0): boolean {
     return invoke(() => this.archive.SFileSignArchive(signatureType));
   }
 
-  /**
-   * Get checksums (CRC32 and MD5) for a file
-   * @param filename - Name of the file
-   * @returns Object containing crc32 and md5
-   */
+  /** CRC32 and MD5 of a file. */
   getFileChecksums(filename: string): { crc32: number; md5: string } {
     return invoke(() => this.archive.SFileGetFileChecksums(filename));
   }
 
-  // ---------------------------------------------------------------------------
-  // Listfiles / patches / locales
-  // ---------------------------------------------------------------------------
-
   /**
-   * Add a listfile to the archive
-   * @param listfilePath - Path to the listfile
+   * Merge an external listfile, so unnamed entries get names.
    * @returns Number of entries added
    */
   addListFile(listfilePath: string): number {
     return invoke(() => this.archive.SFileAddListFile(listfilePath));
   }
 
-  /**
-   * Open a patch archive
-   * @param patchPath - Path to the patch archive
-   * @param patchPrefix - Optional patch path prefix
-   * @param flags - Optional flags
-   * @returns true if successful
-   */
-  openPatchArchive(patchPath: string, patchPrefix?: string, flags: number = 0): boolean {
-    return invoke(() => this.archive.SFileOpenPatchArchive(patchPath, patchPrefix || null, flags));
+  /** Apply a patch archive on top of this one. */
+  openPatchArchive(patchPath: string, options?: PatchArchiveOptions): boolean {
+    return invoke(() => this.archive.SFileOpenPatchArchive(patchPath, options?.prefix || null, options?.flags ?? 0));
   }
 
-  /**
-   * Check if the archive has patches applied
-   * @returns true if patched
-   */
+  /** Whether any patch archive has been applied. */
   isPatchedArchive(): boolean {
     return invoke(() => this.archive.SFileIsPatchedArchive());
   }
 
-  /**
-   * Enumerate available locales for a file
-   * @param filename - Name of the file
-   * @param searchScope - Search scope (default: 0)
-   * @returns Array of locale IDs
-   */
+  /** Locale IDs under which a file exists. */
   enumLocales(filename: string, searchScope: number = 0): number[] {
     return invoke(() => this.archive.SFileEnumLocales(filename, searchScope));
   }
+}
 
-  // ---------------------------------------------------------------------------
-  // File enumeration
-  // ---------------------------------------------------------------------------
+function normalizeReadOptions(options: BufferEncoding | ReadFileOptions | undefined): ReadFileOptions {
+  return typeof options === 'string' ? { encoding: options } : options ?? {};
+}
 
-  /**
-   * Find all files matching a mask
-   * @param mask - File mask (wildcards supported), default is "*"
-   * @returns Array of file information or null if no files found
-   */
-  findFiles(mask: string = "*"): FileInfo[] | null {
-    return invoke(() => this.archive.SFileFindFirstFile(mask));
-  }
+function decode(data: Buffer, encoding: BufferEncoding | undefined): Buffer | string {
+  return encoding ? data.toString(encoding) : data;
+}
 
-  /**
-   * List all files in the archive
-   * @returns Array of file information
-   */
-  listFiles(): FileInfo[] {
-    return this.findFiles("*") || [];
-  }
-
-  /**
-   * Lazily iterate files matching a mask.
-   *
-   * @example
-   * ```typescript
-   * for (const entry of archive.files('*.txt')) {
-   *   console.log(entry.name, entry.fileSize);
-   * }
-   * ```
-   */
-  *files(mask: string = '*'): IterableIterator<FileInfo> {
-    yield* this.findFiles(mask) || [];
-  }
-
-  /**
-   * Iterating an Archive yields every file in it (mask "*").
-   */
-  [Symbol.iterator](): IterableIterator<FileInfo> {
-    return this.files();
-  }
-
-  /**
-   * Get all file names in the archive
-   * @param mask - File mask to filter (default: "*")
-   * @returns Array of file names
-   */
-  getFileNames(mask: string = "*"): string[] {
-    const files = this.findFiles(mask);
-    return files ? files.map(f => f.name) : [];
-  }
-
-  /**
-   * Find all files whose name matches a regular expression.
-   * Enumerates the whole archive and filters client-side — for simple
-   * wildcard patterns, prefer findFiles(mask), which filters natively.
-   *
-   * @example
-   * ```typescript
-   * const scripts = archive.findFilesMatching(/\.xml$/i);
-   * console.log(`Found ${scripts.length} files`);
-   * ```
-   */
-  findFilesMatching(pattern: RegExp): FileInfo[] {
-    return (this.findFiles('*') || []).filter(f => pattern.test(f.name));
-  }
-
-  // ---------------------------------------------------------------------------
-  // High-level helpers
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Read a file from the archive and return it as a Buffer.
-   * Opens and closes the file internally.
-   */
-  readFile(filename: string, options?: FileOpenOptions): Buffer {
-    const file = this.openFile(filename, options);
-    try {
-      return file.readAll();
-    } finally {
-      file.close();
-    }
-  }
-
-  /**
-   * Read a file from the archive on a worker thread (does not block the
-   * event loop). Opens and closes the file internally.
-   */
-  async readFileAsync(filename: string, options?: FileOpenOptions): Promise<Buffer> {
-    const file = this.openFile(filename, options);
-    try {
-      return await file.readAllAsync();
-    } finally {
-      file.close();
-    }
-  }
-
-  /**
-   * Read a file from archive as a string
-   * @param filename - Name of the file to read
-   * @param encoding - Text encoding (default: 'utf-8')
-   * @returns The file content as string
-   */
-  readFileAsString(filename: string, encoding: BufferEncoding = 'utf-8'): string {
-    return this.readFile(filename).toString(encoding);
-  }
-
-  /**
-   * Read a file from archive and parse as JSON
-   * @param filename - Name of the JSON file
-   * @returns Parsed JSON object
-   */
-  readFileAsJson<T = any>(filename: string): T {
-    return JSON.parse(this.readFileAsString(filename, 'utf-8')) as T;
-  }
-
-  /**
-   * Read a file from the archive as a string on a worker thread
-   * (does not block the event loop).
-   * @param filename - Name of the file to read
-   * @param encoding - Text encoding (default: 'utf-8')
-   * @returns The file content as string
-   */
-  async readFileAsStringAsync(filename: string, encoding: BufferEncoding = 'utf-8'): Promise<string> {
-    return (await this.readFileAsync(filename)).toString(encoding);
-  }
-
-  /**
-   * Add in-memory data to the archive as a file. Wraps the
-   * createFile → write → finish sequence so no temp file on disk is needed.
-   * @param archiveName - Name for the file in the archive
-   * @param data - File contents
-   * @param options - Optional flags, compression, fileTime and locale
-   * @returns true if successful
-   *
-   * @example
-   * ```typescript
-   * archive.addBuffer('data/blob.bin', Buffer.from([1, 2, 3]));
-   * ```
-   */
-  addBuffer(archiveName: string, data: Buffer, options?: AddBufferOptions): boolean {
-    const flags = options?.flags ?? (MPQ_FILE_COMPRESS | MPQ_FILE_REPLACEEXISTING);
-    const file = this.createFile(
-      archiveName,
-      options?.fileTime ?? 0,
-      data.length,
-      options?.locale ?? 0,
-      flags
-    );
-    try {
-      if (data.length > 0) {
-        file.write(data, options?.compression ?? MPQ_COMPRESSION_ZLIB);
-      }
-      return file.finish();
-    } catch (err) {
-      try { file.close(); } catch { /* finish/close best effort on failure */ }
-      throw err;
-    }
-  }
-
-  /**
-   * Add a string to the archive as a file.
-   * @param archiveName - Name for the file in the archive
-   * @param text - File contents
-   * @param options - Optional add options; `encoding` defaults to 'utf-8'
-   * @returns true if successful
-   */
-  addString(
-    archiveName: string,
-    text: string,
-    options?: AddBufferOptions & { encoding?: BufferEncoding }
-  ): boolean {
-    return this.addBuffer(archiveName, Buffer.from(text, options?.encoding ?? 'utf-8'), options);
-  }
-
-  /**
-   * Extract every file matching an MPQ mask (string) or regular expression
-   * to a directory, preserving the archive's directory structure.
-   * Files that cannot be extracted are skipped and reported in `failed`.
-   *
-   * @param outputDir - Output directory (subdirectories are created as needed)
-   * @param pattern - Mask like `"*.txt"` or a RegExp tested against the file name (default: all files)
-   * @returns The file names that were extracted and the ones that failed
-   *
-   * @example
-   * ```typescript
-   * const { extracted, failed } = archive.extractFiles('./out', /\.xml$/i);
-   * console.log(`Extracted ${extracted.length} files (${failed.length} failed)`);
-   * ```
-   */
-  extractFiles(outputDir: string, pattern: string | RegExp = "*"): { extracted: string[]; failed: string[] } {
-    const entries = typeof pattern === 'string'
-      ? this.findFiles(pattern) || []
-      : this.findFilesMatching(pattern);
-    const extracted: string[] = [];
-    const failed: string[] = [];
-    for (const fileInfo of entries) {
-      const destination = Archive.safeDestination(outputDir, fileInfo.name);
-      if (!destination) {
-        failed.push(fileInfo.name);
-        continue;
-      }
-      try {
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        this.extractFile(fileInfo.name, destination);
-        extracted.push(fileInfo.name);
-      } catch {
-        failed.push(fileInfo.name);
-      }
-    }
-    return { extracted, failed };
-  }
-
-  /**
-   * Like extractFiles, but reads and writes on a worker thread without
-   * blocking the event loop. Files are extracted sequentially —
-   * MPQ handles must not run concurrent operations.
-   */
-  async extractFilesAsync(outputDir: string, pattern: string | RegExp = "*"): Promise<{ extracted: string[]; failed: string[] }> {
-    const entries = typeof pattern === 'string'
-      ? this.findFiles(pattern) || []
-      : this.findFilesMatching(pattern);
-    const extracted: string[] = [];
-    const failed: string[] = [];
-    for (const fileInfo of entries) {
-      const destination = Archive.safeDestination(outputDir, fileInfo.name);
-      if (!destination) {
-        failed.push(fileInfo.name);
-        continue;
-      }
-      try {
-        await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-        await this.extractFileAsync(fileInfo.name, destination);
-        extracted.push(fileInfo.name);
-      } catch {
-        failed.push(fileInfo.name);
-      }
-    }
-    return { extracted, failed };
-  }
-
-  /**
-   * Map an archive file name to a destination path inside outputDir,
-   * or null if the name would escape it. Archive names come from MPQ
-   * metadata and are untrusted: reject `..` segments and drive letters,
-   * then verify the resolved path stays under the output root (zip-slip
-   * guard).
-   */
-  private static safeDestination(outputDir: string, fileName: string): string | null {
-    const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
-    if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
-    const destination = path.resolve(outputDir, ...parts);
-    const root = path.resolve(outputDir) + path.sep;
-    if (!destination.startsWith(root)) return null;
-    return destination;
-  }
-
-  /**
-   * Get the number of files in the archive matching a mask
-   * @param mask - File mask to filter (default: "*")
-   * @returns Number of matching files
-   */
-  getFileCount(mask: string = "*"): number {
-    return this.findFiles(mask)?.length ?? 0;
-  }
-
-  /**
-   * Check if a file exists and can be opened
-   * @param filename - Name of the file
-   * @returns true if file exists and is accessible
-   */
-  canOpenFile(filename: string): boolean {
-    try {
-      return this.hasFile(filename);
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Get the total size of all files in the archive
-   * @returns Total size in bytes
-   */
-  getTotalSize(): number {
-    const files = this.findFiles("*");
-    if (!files) return 0;
-    return files.reduce((total, file) => total + file.fileSize, 0);
-  }
-
-  /**
-   * Get the total compressed size of all files
-   * @returns Total compressed size in bytes
-   */
-  getTotalCompressedSize(): number {
-    const files = this.findFiles("*");
-    if (!files) return 0;
-    return files.reduce((total, file) => total + file.compSize, 0);
-  }
-
-  /**
-   * Get compression ratio for the archive
-   * @returns Compression ratio (0.0 to 1.0, where 0.5 means 50% compressed)
-   */
-  getCompressionRatio(): number {
-    const totalSize = this.getTotalSize();
-    if (totalSize === 0) return 0;
-    const compressedSize = this.getTotalCompressedSize();
-    return compressedSize / totalSize;
-  }
-
-  /**
-   * Symbol.dispose support for `using` blocks (TS 5.2+).
-   */
-  [kDispose](): void {
-    this.close();
-  }
+/** Name predicate for a pattern; string masks are already filtered natively. */
+function matcher(pattern: FilePattern): (name: string) => boolean {
+  if (typeof pattern === 'string') return () => true;
+  // Drop g/y so test() has no lastIndex state between names.
+  const re = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+  return name => re.test(name);
 }
 
 /**
- * Open an archive, run a callback, and guarantee close() — even on throw.
- * Mirrors casclib's withStorage().
- *
- * @example
- *   const text = withArchive(a => {
- *     a.open('/path/to/foo.mpq');
- *     return a.readFileAsString('readme.txt');
- *   });
+ * Map an archive file name to a destination path inside outputDir, or null
+ * if the name would escape it. Archive names come from MPQ metadata and are
+ * untrusted: reject `..` segments and drive letters, then verify the
+ * resolved path stays under the output root (zip-slip guard).
  */
-export function withArchive<T>(
-  fn: (archive: Archive) => T
-): T {
-  const archive = new Archive();
-  try {
-    return fn(archive);
-  } finally {
-    try { archive.close(); } catch { /* already closed */ }
-  }
-}
-
-/**
- * Async variant of {@link withArchive} — awaits the callback before closing.
- *
- * @example
- *   const text = await withArchiveAsync(async a => {
- *     await a.openAsync('/path/to/foo.mpq');
- *     return (await a.readFileAsync('readme.txt')).toString();
- *   });
- */
-export async function withArchiveAsync<T>(
-  fn: (archive: Archive) => Promise<T>
-): Promise<T> {
-  const archive = new Archive();
-  try {
-    return await fn(archive);
-  } finally {
-    try { archive.close(); } catch { /* already closed */ }
-  }
+function safeDestination(outputDir: string, fileName: string): string | null {
+  const parts = fileName.split(/[\\/]+/).filter(p => p && p !== '.');
+  if (parts.length === 0 || parts.some(p => p === '..' || /^[a-zA-Z]:$/.test(p))) return null;
+  const destination = path.resolve(outputDir, ...parts);
+  const root = path.resolve(outputDir) + path.sep;
+  return destination.startsWith(root) ? destination : null;
 }

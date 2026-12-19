@@ -4,18 +4,18 @@
  * Covers the error-translation layer, the File wrapper (via CascOpenLocalFile,
  * which works on plain disk files), and storage lifecycle/error paths.
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   Storage,
   File,
   CascError,
   CascErrorCode,
-  withStorage,
-  withStorageAsync,
   CascOpenLocalFile,
   FILE_BEGIN,
   FILE_CURRENT,
-  FILE_END
+  FILE_END,
+  CASCLIB_VERSION,
+  CASCLIB_VERSION_STRING
 } from "../lib";
 import { invoke, invokeAsync } from "../lib/errors";
 import * as fs from "fs";
@@ -96,137 +96,42 @@ describe("CascError", () => {
     });
 
     it("invokeAsync resolves with the promise value on success", async () => {
-      await expect(invokeAsync(Promise.resolve("ok"))).resolves.toBe("ok");
+      await expect(invokeAsync(() => Promise.resolve("ok"))).resolves.toBe("ok");
     });
 
     it("invokeAsync translates native-shaped rejections", async () => {
-      const rejection = Promise.reject({ message: "boom", code: 2, codeName: "ERROR_FILE_NOT_FOUND" });
-      await expect(invokeAsync(rejection)).rejects.toBeInstanceOf(CascError);
+      const start = () => Promise.reject({ message: "boom", code: 2, codeName: "ERROR_FILE_NOT_FOUND" });
+      await expect(invokeAsync(start)).rejects.toBeInstanceOf(CascError);
+    });
+
+    it("invokeAsync translates a synchronous throw from the starter into a rejection", async () => {
+      const start = (): Promise<never> => {
+        throw { message: "not open", code: 6, codeName: "ERROR_INVALID_HANDLE" };
+      };
+      await expect(invokeAsync(start)).rejects.toBeInstanceOf(CascError);
     });
   });
 });
 
 describe("Storage error paths (offline)", () => {
-  it("open() on a non-existent path throws CascError", () => {
-    const storage = new Storage();
+  const missing = path.join(TEST_DIR, "no-such-storage");
+
+  it("Storage.open() on a non-existent path throws CascError with a code", () => {
     try {
-      storage.open(path.join(TEST_DIR, "no-such-storage"));
-      expect.unreachable("expected open() to throw");
+      Storage.open(missing);
+      expect.unreachable("expected Storage.open() to throw");
     } catch (err) {
       expect(err).toBeInstanceOf(CascError);
       expect((err as CascError).code).toBeGreaterThan(0);
     }
   });
 
-  it("openAsync() on a non-existent path rejects with CascError", async () => {
-    const storage = new Storage();
-    await expect(storage.openAsync(path.join(TEST_DIR, "no-such-storage"))).rejects.toBeInstanceOf(
-      CascError
-    );
+  it("Storage.openAsync() on a non-existent path rejects with CascError", async () => {
+    await expect(Storage.openAsync(missing)).rejects.toBeInstanceOf(CascError);
   });
 
-  it("static Storage.open() propagates the error", () => {
-    expect(() => Storage.open(path.join(TEST_DIR, "no-such-storage"))).toThrow(CascError);
-  });
-
-  it("static Storage.openAsync() propagates the rejection", async () => {
-    await expect(Storage.openAsync(path.join(TEST_DIR, "no-such-storage"))).rejects.toBeInstanceOf(
-      CascError
-    );
-  });
-
-  it("a fresh storage reports isOpen === false", () => {
-    expect(new Storage().isOpen).toBe(false);
-  });
-});
-
-describe("extractFiles path traversal guard (offline)", () => {
-  // Storage file names come from CASC metadata and are untrusted; entries
-  // that would resolve outside outputDir must be rejected, not written.
-  const fakeEntry = (fileName: string) => ({ fileName } as any);
-
-  it("rejects entries that escape the output directory and extracts safe ones", () => {
-    const storage = new Storage();
-    const outDir = path.join(TEST_DIR, "extract-guard");
-    const evilName = "../../evil.txt";
-    const safeName = "sub/dir/ok.txt";
-    vi
-      .spyOn(storage, "findAllFiles")
-      .mockReturnValue([fakeEntry(evilName), fakeEntry("..\\evil2.txt"), fakeEntry(safeName)]);
-    const extractSpy = vi
-      .spyOn(storage, "extractFile")
-      .mockImplementation((_name: string, destination: string) => {
-        fs.writeFileSync(destination, "x");
-        return 1;
-      });
-    try {
-      const { extracted, failed } = storage.extractFiles(outDir);
-      expect(failed).toEqual([evilName, "..\\evil2.txt"]);
-      expect(extracted).toEqual([safeName]);
-      // The unsafe names never reach extractFile
-      expect(extractSpy).toHaveBeenCalledTimes(1);
-      const destination = extractSpy.mock.calls[0][1];
-      expect(destination.startsWith(path.resolve(outDir) + path.sep)).toBe(true);
-      expect(fs.existsSync(path.join(outDir, "sub", "dir", "ok.txt"))).toBe(true);
-      expect(fs.existsSync(path.join(TEST_DIR, "evil.txt"))).toBe(false);
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(outDir, { recursive: true, force: true });
-    }
-  });
-
-  it("extractFilesAsync applies the same guard", async () => {
-    const storage = new Storage();
-    const outDir = path.join(TEST_DIR, "extract-guard-async");
-    vi
-      .spyOn(storage, "findAllFiles")
-      .mockReturnValue([fakeEntry("../escape.txt"), fakeEntry("ok.txt")]);
-    vi.spyOn(storage, "extractFileAsync").mockImplementation(async (_name, destination) => {
-      fs.writeFileSync(destination, "x");
-      return 1;
-    });
-    try {
-      const { extracted, failed } = await storage.extractFilesAsync(outDir);
-      expect(failed).toEqual(["../escape.txt"]);
-      expect(extracted).toEqual(["ok.txt"]);
-      expect(fs.existsSync(path.join(outDir, "ok.txt"))).toBe(true);
-      expect(fs.existsSync(path.join(TEST_DIR, "escape.txt"))).toBe(false);
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(outDir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("withStorage / withStorageAsync (offline)", () => {
-  it("withStorage returns the callback value", () => {
-    expect(withStorage(() => "value")).toBe("value");
-  });
-
-  it("withStorage closes the storage and rethrows on failure", () => {
-    let captured: Storage | undefined;
-    expect(() =>
-      withStorage(s => {
-        captured = s;
-        s.open(path.join(TEST_DIR, "no-such-storage"));
-      })
-    ).toThrow(CascError);
-    expect(captured!.isOpen).toBe(false);
-  });
-
-  it("withStorageAsync returns the resolved callback value", async () => {
-    await expect(withStorageAsync(async () => "async value")).resolves.toBe("async value");
-  });
-
-  it("withStorageAsync closes the storage and rethrows on failure", async () => {
-    let captured: Storage | undefined;
-    await expect(
-      withStorageAsync(async s => {
-        captured = s;
-        await s.openAsync(path.join(TEST_DIR, "no-such-storage"));
-      })
-    ).rejects.toBeInstanceOf(CascError);
-    expect(captured!.isOpen).toBe(false);
+  it("Storage.openEx() on a non-existent path throws CascError", () => {
+    expect(() => Storage.openEx(missing)).toThrow(CascError);
   });
 });
 
@@ -252,6 +157,27 @@ describe("CascOpenLocalFile (offline)", () => {
     const file = new File(CascOpenLocalFile(localPath));
     (file as any)[(Symbol as any).dispose]();
     expect(file.close()).toBe(false);
+  });
+
+  it("rejects other calls on a file while its async read is pending", async () => {
+    const localPath = path.join(TEST_DIR, "local-file-busy.bin");
+    fs.writeFileSync(localPath, Buffer.alloc(64 * 1024, 7));
+    const file = new File(CascOpenLocalFile(localPath));
+    const pending = file.readAllAsync();
+    // The worker thread owns the handle until the Promise settles: close()
+    // must not free it underneath the read.
+    expect(() => file.close()).toThrow(/pending async operation/);
+    expect(() => file.getSize()).toThrow(/pending async operation/);
+    expect(() => file.getSize()).toThrow(CascError);
+    try { file.getSize(); } catch (err) {
+      expect((err as CascError).codeName).toBe("ERROR_CAN_NOT_COMPLETE");
+    }
+    // Plain files aren't BLTE, so the read itself fails — with the same
+    // message format as the sync path.
+    const err = await pending.catch(e => e);
+    expect(err).toBeInstanceOf(CascError);
+    expect(err.message).toMatch(/CascError=\d+ \w+, errno=/);
+    expect(file.close()).toBe(true);
   });
 
   it("setFileFlags() sets flags on the open file", () => {
@@ -280,152 +206,13 @@ describe("Constants (offline)", () => {
     expect(FILE_END).toBe(2);
   });
 
-  it("CASCLIB_VERSION falls back to 0x0300 when the native addon doesn't export it", async () => {
-    vi.resetModules();
-    vi.doMock("../lib/bindings", () => ({ native: {} }));
-    try {
-      const constants = await import("../lib/constants.js");
-      expect(constants.CASCLIB_VERSION).toBe(0x0300);
-    } finally {
-      vi.doUnmock("../lib/bindings");
-      vi.resetModules();
-    }
+  it("version constants match the compiled CascLib.h", () => {
+    const header = fs.readFileSync(
+      path.join(__dirname, "../thirdparty/CascLib/src/CascLib.h"), "utf8");
+    const num = /#define\s+CASCLIB_VERSION\s+(0x[0-9a-fA-F]+)/.exec(header)![1];
+    const str = /#define\s+CASCLIB_VERSION_STRING\s+"([^"]+)"/.exec(header)![1];
+    expect(CASCLIB_VERSION).toBe(Number(num));
+    expect(CASCLIB_VERSION_STRING).toBe(str);
   });
 });
 
-describe("dispose.ts Symbol.dispose polyfill (offline)", () => {
-  it("defines Symbol.dispose when the runtime doesn't already have it", async () => {
-    // Symbol.dispose itself is a non-configurable, non-writable property on
-    // the real Symbol object, so it cannot be deleted to simulate an older
-    // runtime. Swap the global Symbol binding (which IS writable) for a
-    // stand-in that lacks .dispose instead.
-    const RealSymbol = (globalThis as any).Symbol;
-    const fakeSymbol: any = (...args: unknown[]) => RealSymbol(...args);
-    fakeSymbol.for = RealSymbol.for.bind(RealSymbol);
-    (globalThis as any).Symbol = fakeSymbol;
-    vi.resetModules();
-    try {
-      const { kDispose } = await import("../lib/dispose.js");
-      expect(fakeSymbol.dispose).toBe(kDispose);
-    } finally {
-      (globalThis as any).Symbol = RealSymbol;
-      vi.resetModules();
-    }
-  });
-});
-
-describe("Storage extractFiles error handling (offline)", () => {
-  const fakeEntry = (fileName: string) => ({ fileName } as any);
-
-  it("extractFiles() reports a file as failed when extraction throws", () => {
-    const storage = new Storage();
-    vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
-    vi.spyOn(storage, "extractFile").mockImplementation(() => {
-      throw new CascError("extraction failed");
-    });
-    try {
-      const { extracted, failed } = storage.extractFiles(path.join(TEST_DIR, "extract-fail"));
-      expect(extracted).toEqual([]);
-      expect(failed).toEqual(["broken.txt"]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("extractFilesAsync() reports a file as failed when extraction throws", async () => {
-    const storage = new Storage();
-    vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("broken.txt")]);
-    vi.spyOn(storage, "extractFileAsync").mockImplementation(async () => {
-      throw new CascError("extraction failed");
-    });
-    try {
-      const { extracted, failed } = await storage.extractFilesAsync(path.join(TEST_DIR, "extract-fail-async"));
-      expect(extracted).toEqual([]);
-      expect(failed).toEqual(["broken.txt"]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("extractFilesAsync() accepts a RegExp pattern", async () => {
-    const storage = new Storage();
-    vi.spyOn(storage, "findFilesMatching").mockReturnValue([fakeEntry("match.txt")]);
-    vi.spyOn(storage, "extractFileAsync").mockImplementation(async () => 1);
-    try {
-      const { extracted, failed } = await storage.extractFilesAsync(path.join(TEST_DIR, "extract-regex-async"), /match/);
-      expect(extracted).toEqual(["match.txt"]);
-      expect(failed).toEqual([]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  // Drive-relative Windows paths (e.g. "D:evil.txt") pass the `..`/drive-letter
-  // segment filter (the regex requires an exact "X:" segment) but still
-  // resolve outside outputDir once path.resolve() applies drive semantics —
-  // this is what the second, resolved-path check in safeDestination() catches.
-  (process.platform === "win32" ? it : it.skip)(
-    "extractFiles() rejects a Windows drive-relative path that escapes the output root",
-    () => {
-      const storage = new Storage();
-      vi.spyOn(storage, "findAllFiles").mockReturnValue([fakeEntry("D:evil.txt")]);
-      const extractSpy = vi.spyOn(storage, "extractFile").mockReturnValue(1);
-      try {
-        const { extracted, failed } = storage.extractFiles(path.join(TEST_DIR, "extract-drive-escape"));
-        expect(failed).toEqual(["D:evil.txt"]);
-        expect(extracted).toEqual([]);
-        expect(extractSpy).not.toHaveBeenCalled();
-      } finally {
-        vi.restoreAllMocks();
-      }
-    }
-  );
-});
-
-describe("Storage file enumeration defaults and fallbacks (offline)", () => {
-  it("files()/findAllFiles()/getFileNames() default the mask to '*' and stop on an empty result", () => {
-    const storage = new Storage();
-    const findFirstSpy = vi.spyOn(storage, "findFirstFile").mockReturnValue(null);
-    try {
-      expect([...storage.files()]).toEqual([]);
-      expect(findFirstSpy).toHaveBeenCalledWith("*", undefined);
-      expect(storage.findAllFiles()).toEqual([]);
-      expect(storage.getFileNames()).toEqual([]);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("getTotalFileCount() falls back to 0 when fileCount is missing", () => {
-    const storage = new Storage();
-    vi.spyOn(storage, "getStorageInfo").mockReturnValue({});
-    try {
-      expect(storage.getTotalFileCount()).toBe(0);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
-  it("getProductInfo() falls back to an empty codeName and 0 buildNumber", () => {
-    const storage = new Storage();
-    vi.spyOn(storage, "getStorageInfo").mockReturnValue({});
-    try {
-      expect(storage.getProductInfo()).toEqual({ codeName: "", buildNumber: 0 });
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-});
-
-describe("Storage [Symbol.iterator] (offline)", () => {
-  it("iterating a Storage yields every file from files()", () => {
-    const storage = new Storage();
-    const entries = [{ fileName: "a.txt" }, { fileName: "b.txt" }];
-    vi.spyOn(storage, "files").mockReturnValue(entries[Symbol.iterator]() as any);
-    try {
-      expect([...storage]).toEqual(entries);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-});

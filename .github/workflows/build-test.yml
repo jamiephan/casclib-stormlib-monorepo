@@ -1,0 +1,107 @@
+name: Build and test
+
+# Reusable: the one definition of "build + test a package on all 8 targets", called by
+# pr-test.yml (every PR/push) and release.yml (before publish). Both run the same native
+# build path — prebuildify, the binaries that get published — so PRs test what ships.
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: JSON array of package directory names under packages/, e.g. ["casclib"]
+        required: true
+        type: string
+      test-script:
+        description: package.json script that runs the tests
+        required: false
+        type: string
+        default: test
+      upload-prebuilds:
+        description: Upload prebuilds/ as artifacts (prebuilds-<pkg>-<job-index>) for publishing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.package }} on ${{ matrix.os }}${{ matrix.libc == 'musl' && ' (musl)' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false # one flaky CDN test shouldn't cancel the other targets
+      matrix:
+        package: ${{ fromJSON(inputs.packages) }}
+        os:
+          - ubuntu-latest      # linux x64
+          - ubuntu-24.04-arm   # linux arm64
+          - windows-latest     # win32 x64
+          - windows-11-arm     # win32 arm64
+          - macos-15-intel     # darwin x64
+          - macos-15           # darwin arm64
+        libc: [glibc, musl]
+        exclude: # musl (Alpine) is Linux-only
+          - { os: windows-latest, libc: musl }
+          - { os: windows-11-arm, libc: musl }
+          - { os: macos-15-intel, libc: musl }
+          - { os: macos-15, libc: musl }
+    env:
+      PKG_DIR: packages/${{ matrix.package }}
+      # prebuildify is the only native compile (install below skips scripts); tests then load
+      # its output. typecheck because Vitest strips types without checking them.
+      STEPS: pnpm run prebuildify && pnpm run build && pnpm typecheck && pnpm run ${{ inputs.test-script }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only this package's upstream submodule, shallow (CascLib alone is ~95 MB).
+      - run: git submodule update --init --depth 1 ${{ env.PKG_DIR }}/thirdparty
+
+      # glibc / Windows / macOS: build directly on the runner. pnpm must be installed before
+      # setup-node so `cache: pnpm` can resolve the store; its version comes from the root
+      # `packageManager` field.
+      - if: matrix.libc == 'glibc'
+        uses: pnpm/action-setup@v6
+      - if: matrix.libc == 'glibc'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      # --ignore-scripts: don't compile every workspace addon on install.
+      - if: matrix.libc == 'glibc'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: matrix.libc == 'glibc'
+        working-directory: ${{ env.PKG_DIR }}
+        shell: bash
+        run: ${{ env.STEPS }}
+
+      # musl (Alpine): only this step runs in the official Node Alpine image (a `docker://`
+      # step, workspace mounted). A job-level `container:` can't be used — the runner has no
+      # musl Node for arm64, so JS actions would fail there. Dependencies are installed inside
+      # the container so platform-specific packages are musl. Node 25+ has no Corepack, so
+      # pnpm is installed from the root `packageManager` spec.
+      - if: matrix.libc == 'musl'
+        id: pm
+        run: echo "spec=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
+      - if: matrix.libc == 'musl'
+        uses: docker://node:26-alpine
+        env:
+          PNPM_SPEC: ${{ steps.pm.outputs.spec }}
+          PKG_DIR: ${{ env.PKG_DIR }}
+          STEPS: ${{ env.STEPS }}
+        with:
+          entrypoint: /bin/sh
+          # eval: $STEPS holds `a && b && c`; a plain expansion would pass `&&` as arguments.
+          args: >-
+            -c "apk add --no-cache build-base python3 &&
+            npm install -g $PNPM_SPEC &&
+            pnpm install --frozen-lockfile --ignore-scripts &&
+            cd $PKG_DIR && eval $STEPS"
+
+      - if: inputs.upload-prebuilds
+        uses: actions/upload-artifact@v7
+        with:
+          name: prebuilds-${{ matrix.package }}-${{ strategy.job-index }}
+          path: ${{ env.PKG_DIR }}/prebuilds
+          if-no-files-found: error
