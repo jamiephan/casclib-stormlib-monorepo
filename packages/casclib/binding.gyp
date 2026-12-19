@@ -71,6 +71,12 @@
         [
           "OS=='linux'",
           {
+            # CascLib's FileStream.cpp uses the LFS64 API (stat64/fstat64/ftruncate64/off64_t).
+            # musl >= 1.2.4 (Alpine) only exposes those under _LARGEFILE64_SOURCE; glibc already
+            # does, so this is a no-op there.
+            "defines": [
+              "_LARGEFILE64_SOURCE"
+            ],
             "cflags_cc": [
               "-std=c++17"
             ]

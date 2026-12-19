@@ -88,6 +88,10 @@ Or with pnpm:
 pnpm add @jamiephan/stormlib
 ```
 
+Prebuilt binaries are included for Windows, macOS, and Linux (glibc and musl/Alpine), each on x64 and arm64, so no compiler is needed there. On any other platform the install script compiles the addon from source, which requires Python 3 and a C/C++ toolchain (e.g. `build-essential` on Debian/Ubuntu, `build-base` on Alpine).
+
+pnpm 10+ and Bun don't run dependency install scripts by default. If a source build is needed, allow it with `pnpm approve-builds` (pnpm) or by adding `@jamiephan/stormlib` to `trustedDependencies` (Bun).
+
 ## Architecture
 
 This package provides two layers of API:

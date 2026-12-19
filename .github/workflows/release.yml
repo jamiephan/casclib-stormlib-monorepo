@@ -38,20 +38,55 @@ jobs:
       matrix:
         path: ${{ fromJSON(needs.release-please.outputs.paths_released) }}
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15-intel, macos-15]
+        libc: [glibc, musl]
+        exclude: # musl prebuilds are Linux-only
+          - { os: windows-latest, libc: musl }
+          - { os: windows-11-arm, libc: musl }
+          - { os: macos-15-intel, libc: musl }
+          - { os: macos-15, libc: musl }
     steps:
       - uses: actions/checkout@v7
       # Only the released package's upstream submodule, shallow.
       - run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+
+      # glibc / Windows / macOS: build directly on the runner.
+      - if: matrix.libc == 'glibc'
+        uses: pnpm/action-setup@v6
+      - if: matrix.libc == 'glibc'
+        uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: pnpm
       # --ignore-scripts: skip compiling every workspace addon on install; prebuildify below
-      # is the only native compile, and tests load its output.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - working-directory: ${{ matrix.path }}
-        run: pnpm run build && pnpm run prebuildify && pnpm test
+      # is the only native compile, and tests load its output. prebuildify must run before
+      # `build`: generate-esm.js loads dist/index.js, which loads the native addon.
+      - if: matrix.libc == 'glibc'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: matrix.libc == 'glibc'
+        working-directory: ${{ matrix.path }}
+        run: pnpm run prebuildify && pnpm run build && pnpm test
+
+      # musl (Alpine): only this step runs in the official Node Alpine image (a `docker://`
+      # step, workspace mounted); checkout/upload stay on the host. A job-level `container:`
+      # can't be used — the runner has no musl Node for arm64, so JS actions would fail there.
+      # Dependencies are installed inside the container so platform-specific packages are musl.
+      # pnpm version comes from the root `packageManager` field (Node 25+ has no Corepack).
+      - if: matrix.libc == 'musl'
+        id: pm
+        run: echo "spec=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
+      - if: matrix.libc == 'musl'
+        uses: docker://node:26-alpine
+        env:
+          PNPM_SPEC: ${{ steps.pm.outputs.spec }}
+          PKG_PATH: ${{ matrix.path }}
+        with:
+          entrypoint: /bin/sh
+          args: >-
+            -c "apk add --no-cache build-base python3 &&
+            npm install -g $PNPM_SPEC &&
+            pnpm install --frozen-lockfile --ignore-scripts &&
+            cd $PKG_PATH &&
+            pnpm run prebuildify && pnpm run build && pnpm test"
       - id: pkg
         shell: bash
         run: echo "name=$(basename ${{ matrix.path }})" >> "$GITHUB_OUTPUT"
@@ -93,7 +128,10 @@ jobs:
       - name: Verify all platform prebuilds are present
         working-directory: ${{ matrix.path }}
         run: |
-          for p in linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
+          for p in linux-x64 linux-arm64; do
+            ls prebuilds/$p/*.glibc.node prebuilds/$p/*.musl.node
+          done
+          for p in win32-x64 win32-arm64 darwin-x64 darwin-arm64; do
             ls prebuilds/$p/*.node
           done
       # Build dist/ (tsc + ESM wrapper) — the install above skipped all scripts. The tarball
