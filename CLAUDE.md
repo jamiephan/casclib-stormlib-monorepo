@@ -106,19 +106,15 @@ stormlib tests use local MPQ fixtures under `packages/stormlib/test/files/`.
 
 ## Release workflow
 
-`.github/workflows/release.yml` — manual `workflow_dispatch` only, must run on `master`.
+`.github/workflows/release.yml` — [release-please](https://github.com/googleapis/release-please) (manifest mode, defaults), runs on every push to `master`. Config: `release-please-config.json`; current versions: `.release-please-manifest.json`.
 
-- Input `tag` must match `^(casclib|stormlib)/v[0-9]+\.[0-9]+\.[0-9]+(-.*)?$` (e.g. `casclib/v1.0.0`, `stormlib/v0.0.0-dev.3`).
-- Input `npm_tag` is `latest` or `dev`. Validation enforces consistency: prerelease versions must use `dev`, stable versions must use `latest`.
-- Input `dry_run` (boolean): builds all platforms, verifies prebuilds, packs the tarball as an artifact — but does not publish, commit, tag, or release.
-- Validates tag doesn't exist, parses package + version, then matrix-builds prebuilds on Node 24 across 6 targets: `ubuntu-latest` (linux x64), `ubuntu-24.04-arm` (linux arm64), `windows-latest` (win x64), `windows-11-arm` (win arm64), `macos-15-intel` (darwin x64), `macos-15` (darwin arm64).
-- Before publish, verifies all 6 platform prebuild dirs contain a `.node` — a partial artifact download fails the run instead of shipping silently.
-- Publishes with `npm publish --provenance --access public --tag <npm_tag>` (npm OIDC trusted publishing — no token secret) from a temporarily-bumped `package.json`, then commits the bump, creates the git tag, pushes, and creates a GitHub release. Comments only on PRs merged since the package's previous tag whose commits touched that package (parsed from squash-merge subjects).
-- **Versions are not bumped manually** — let the workflow do it. Don't tag locally.
+- Commits must follow **Conventional Commits** (squash-merge PR titles). Only commits touching `packages/<pkg>/` count toward that package — `thirdparty/`-only submodule bumps don't trigger a release.
+- One release PR per package. Merging it creates the `<pkg>/vX.Y.Z` tag + GitHub release; the workflow then builds prebuilds on 6 targets (linux/win/mac × x64/arm64), verifies all 6 are present, and runs `npm publish --provenance` (OIDC trusted publishing, bound to the `release.yml` filename — don't rename it).
+- **Never bump versions, tag, or edit the manifest by hand.**
 
 `.github/workflows/pr-test.yml` (workflow name "Test") matrix-tests the same 6 OS/arch combos × casclib + stormlib on every PR, push to `master`, and manual dispatch. PR runs cancel superseded runs via `concurrency`. pnpm version comes from the root `packageManager` field (pnpm/action-setup reads it); pnpm store is cached via setup-node.
 
-`.github/dependabot.yml` keeps GitHub Actions (weekly, grouped), npm deps (monthly), and the upstream submodules (monthly) updated.
+`.github/dependabot.yml` keeps GitHub Actions (weekly, grouped), npm deps (monthly), and the upstream submodules (monthly) updated, with Conventional Commit prefixes (`ci`, `fix(deps)`/`chore(deps-dev)`, `feat(deps)`) so release-please classifies them.
 
 ## Files worth knowing
 
