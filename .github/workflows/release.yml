@@ -27,7 +27,7 @@ jobs:
       paths_released: ${{ steps.release.outputs.paths_released }}
       packages_released: ${{ steps.names.outputs.packages }}
     steps:
-      - uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
       # build-test.yml takes package directory names: ["packages/casclib"] -> ["casclib"]
       - id: names
@@ -55,21 +55,22 @@ jobs:
       matrix:
         path: ${{ fromJSON(needs.release-please.outputs.paths_released) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Only the released package's upstream submodule, shallow.
       - run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@latest
+      # Exact npm (trusted publishing needs >= 11.5.1). Not covered by Dependabot: bump by hand.
+      - run: npm install -g npm@12.2.3
       # --ignore-scripts: no native compile — the downloaded prebuilds are what gets published.
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - id: pkg
         run: echo "name=$(basename ${{ matrix.path }})" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ matrix.path }}/prebuilds
           pattern: prebuilds-${{ steps.pkg.outputs.name }}-*

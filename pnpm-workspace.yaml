@@ -1,2 +1,7 @@
 packages:
   - 'packages/*'
+
+# Hoisted (npm-style flat node_modules): native addon resolution and
+# `node -p "require('node-addon-api').include"` rely on it. pnpm 11+ reads
+# settings only from here (not .npmrc).
+nodeLinker: hoisted
