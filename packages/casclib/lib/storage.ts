@@ -168,8 +168,12 @@ export class Storage {
   // File access
   // ---------------------------------------------------------------------------
 
-  /** Open a file for streaming reads. Close it when done. */
-  openFile(filename: string, options?: FileOpenOptions): File {
+  /**
+   * Open a file for streaming reads. Close it when done.
+   * @param filename - A file name; with `flags` CASC_OPEN_BY_CKEY / CASC_OPEN_BY_EKEY
+   *   a 16-byte key Buffer, with CASC_OPEN_BY_FILEID a FileDataId number.
+   */
+  openFile(filename: string | Buffer | number, options?: FileOpenOptions): File {
     const file = invoke(() => this.binding.CascOpenFile(filename, options?.flags ?? 0));
     return new File(file);
   }

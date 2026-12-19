@@ -15,6 +15,16 @@ async function withArchive(source: string, writable: boolean, action: (archive: 
   }
 }
 
+/**
+ * File names come from archive metadata and are untrusted: escape control
+ * characters so a crafted name cannot inject terminal escape sequences or
+ * fake extra lines into plain-text output. (--json output is already escaped.)
+ */
+export function escapeControlChars(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f-\u009f]/g,
+    c => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 function writeOutput(data: string | Buffer): Promise<void> {
   return new Promise((resolve, reject) => {
     process.stdout.write(data, error => error ? reject(error) : resolve());
@@ -55,7 +65,7 @@ export function createCli(): Command {
         if (options.json) {
           await writeOutput(`${JSON.stringify(Array.from(entries, entry => ({ name: entry.name, size: entry.fileSize })), null, 2)}\n`);
         } else {
-          for (const entry of entries) await writeOutput(`${entry.name}\n`);
+          for (const entry of entries) await writeOutput(`${escapeControlChars(entry.name)}\n`);
         }
       });
     });

@@ -3,6 +3,8 @@ import { Archive, File, StormError } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import * as crypto from "crypto";
+import { MPQ_CREATE_ATTRIBUTES, MPQ_CREATE_LISTFILE } from "../lib/constants";
 
 // Helper to get unique test directory
 const getTestDir = (testName: string): string => {
@@ -555,6 +557,52 @@ describe("File.getArchive()", () => {
     file.close();
     archive.close();
   });
+
+  it("is unusable once the source file closes, even after the owner closes", () => {
+    const testDir = getTestDir("file-getarchive-lifetime");
+    ensureDir(testDir);
+    const sourceFile = path.join(testDir, "source.txt");
+    createTestFile(sourceFile, "owned content");
+    const archive = Archive.create(path.join(testDir, "test.mpq"));
+    archive.addFile(sourceFile, "test.txt");
+
+    const file = archive.openFile("test.txt");
+    const borrowed = file.getArchive();
+    file.close();
+    // The file was the only thing keeping the borrowed handle valid. Closing
+    // the owner now frees the native archive; the borrowed wrapper must throw
+    // instead of touching freed memory.
+    archive.close();
+    expect(() => borrowed.hasFile("test.txt")).toThrow(StormError);
+    expect(() => borrowed.hasFile("test.txt")).toThrow(/not open/);
+    expect(() => borrowed.openFile("test.txt")).toThrow(StormError);
+  });
+});
+
+describe("Concurrent use of handles from one archive", () => {
+  it("serializes async file reads with sync calls on the parent archive", async () => {
+    const testDir = getTestDir("concurrent-family");
+    ensureDir(testDir);
+    const archive = Archive.create(path.join(testDir, "test.mpq"), { maxFileCount: 64 });
+    try {
+      const payload = Buffer.alloc(4 * 1024 * 1024);
+      for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
+      for (let i = 0; i < 8; i++) archive.writeFile(`big${i}.bin`, payload);
+
+      // Async reads of sibling files run on worker threads while the main
+      // thread keeps calling into the same archive.
+      const reads = Array.from({ length: 8 }, (_, i) => archive.readFileAsync(`big${i}.bin`));
+      for (let i = 0; i < 50; i++) {
+        expect(archive.hasFile(`big${i % 8}.bin`)).toBe(true);
+        expect(archive.readFile(`big${i % 8}.bin`).equals(payload)).toBe(true);
+      }
+      for (const data of await Promise.all(reads)) {
+        expect(data.equals(payload)).toBe(true);
+      }
+    } finally {
+      archive.close();
+    }
+  });
 });
 
 describe("Archive.hasFile()", () => {
@@ -868,6 +916,24 @@ describe("Archive.getFileChecksums()", () => {
     }
     
     archive.close();
+  });
+
+  it("returns the MD5 as a 32-char lowercase hex string matching the content", () => {
+    const testDir = getTestDir("get-checksums-md5");
+    ensureDir(testDir);
+    const content = "Test content for checksums";
+    const sourceFile = path.join(testDir, "source.txt");
+    createTestFile(sourceFile, content);
+    const archive = Archive.create(path.join(testDir, "test.mpq"), {
+      flags: MPQ_CREATE_LISTFILE | MPQ_CREATE_ATTRIBUTES
+    });
+    try {
+      archive.addFile(sourceFile, "test.txt");
+      const { md5 } = archive.getFileChecksums("test.txt");
+      expect(md5).toBe(crypto.createHash("md5").update(content).digest("hex"));
+    } finally {
+      archive.close();
+    }
   });
 });
 

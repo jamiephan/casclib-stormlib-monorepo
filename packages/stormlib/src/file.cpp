@@ -30,10 +30,11 @@ static bool ReadWholeFile(HANDLE hFile, std::vector<uint8_t>& buffer) {
 class MpqReadAllWorker : public PromiseWorker {
 public:
   MpqReadAllWorker(Napi::Env env, Napi::Object receiver, MpqFile* file)
-    : PromiseWorker(env, "stormlib:readAllAsync", receiver, file->pendingOps),
+    : PromiseWorker(env, "stormlib:readAllAsync", receiver, file->pendingOps,
+                    file->lock),
       hFile(file->hFile) {}
 
-  void Execute() override {
+  void Run() override {
     if (!ReadWholeFile(hFile, buffer)) {
       Fail("Failed to read file");
     }
@@ -74,12 +75,13 @@ Napi::Object MpqFile::Init(Napi::Env env, Napi::Object exports) {
   return exports;
 }
 
-Napi::Object MpqFile::NewInstance(Napi::Env env, HANDLE hFile) {
+Napi::Object MpqFile::NewInstance(Napi::Env env, HANDLE hFile, ArchiveLock lock) {
   Napi::EscapableHandleScope scope(env);
   Napi::Object obj = constructor.New({});
   MpqFile* file = Napi::ObjectWrap<MpqFile>::Unwrap(obj);
   file->hFile = hFile;
   file->isOpen = true;
+  file->lock = std::move(lock);
   return scope.Escape(napi_value(obj)).ToObject();
 }
 
@@ -89,6 +91,7 @@ MpqFile::MpqFile(const Napi::CallbackInfo& info)
 
 MpqFile::~MpqFile() {
   if (isOpen && hFile) {
+    std::lock_guard<std::mutex> guard(*lock);
     SFileCloseFile(hFile);
     hFile = nullptr;
     isOpen = false;
@@ -98,7 +101,8 @@ MpqFile::~MpqFile() {
 Napi::Value MpqFile::Read(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD bytesToRead = 4096; // Default buffer size
   if (info.Length() > 0 && info[0].IsNumber()) {
@@ -119,7 +123,8 @@ Napi::Value MpqFile::Read(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::ReadAll(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   std::vector<uint8_t> buffer;
   if (!ReadWholeFile(hFile, buffer)) {
@@ -133,7 +138,7 @@ Napi::Value MpqFile::ReadAll(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::ReadAllAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Undefined();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Undefined();
 
   return (new MpqReadAllWorker(env, info.This().As<Napi::Object>(), this))->Start();
 }
@@ -141,7 +146,8 @@ Napi::Value MpqFile::ReadAllAsync(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetSize(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD fileSize = SFileGetFileSize(hFile, nullptr);
   return Napi::Number::New(env, fileSize);
@@ -150,7 +156,8 @@ Napi::Value MpqFile::GetSize(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   LONG distanceToMove = 0;
   DWORD position = SFileSetFilePointer(hFile, distanceToMove, nullptr, FILE_CURRENT);
@@ -161,7 +168,8 @@ Napi::Value MpqFile::GetPosition(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::SetPosition(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected position as first argument")
@@ -185,6 +193,7 @@ Napi::Value MpqFile::Close(const Napi::CallbackInfo& info) {
   }
 
   if (hFile) {
+    std::lock_guard<std::mutex> guard(*lock);
     SFileCloseFile(hFile);
     hFile = nullptr;
     isOpen = false;
@@ -196,7 +205,8 @@ Napi::Value MpqFile::Close(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::Write(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsBuffer()) {
     Napi::TypeError::New(env, "Expected buffer as first argument")
@@ -222,7 +232,8 @@ Napi::Value MpqFile::Write(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::Finish(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (!SFileFinishFile(hFile)) {
     ThrowStormError(env, "Failed to finish file");
@@ -239,7 +250,8 @@ Napi::Value MpqFile::Finish(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileName(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   char filename[MAX_PATH];
   if (!SFileGetFileName(hFile, filename)) {
@@ -253,7 +265,8 @@ Napi::Value MpqFile::GetFileName(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::SetLocale(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected locale as first argument")
@@ -274,7 +287,8 @@ Napi::Value MpqFile::SetLocale(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")
@@ -305,7 +319,8 @@ Napi::Value MpqFile::GetFileInfo(const Napi::CallbackInfo& info) {
 Napi::Value MpqFile::GetFileArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hFile, pendingOps, "File")) return env.Null();
+  if (!RequireUsable(env, IsOpen(), pendingOps, "File")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   HANDLE hMpq;
   if (!SFileGetFileArchive(hFile, &hMpq)) {
@@ -313,8 +328,10 @@ Napi::Value MpqFile::GetFileArchive(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
-  // Borrowed handle: it belongs to whichever Archive originally opened it
-  // (or a patch archive in its chain), so this wrapper must never close it.
-  return MpqArchive::NewInstance(env, hMpq, false);
+  // Borrowed handle: SFileGetFileArchive takes no reference, so the archive
+  // is only guaranteed alive while this file is open. The wrapper keeps this
+  // file reachable and stops being usable once it closes, and never closes
+  // the handle itself (it belongs to whichever Archive opened it).
+  return MpqArchive::NewBorrowed(env, hMpq, lock, info.This().As<Napi::Object>(), this);
 }
 

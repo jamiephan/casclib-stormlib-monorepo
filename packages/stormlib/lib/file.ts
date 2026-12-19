@@ -128,6 +128,10 @@ export class File {
    * (the archive it was opened from, or a patch archive in its chain).
    * Its `close()` is a safe no-op — the handle stays owned by the
    * original opener and is unaffected either way.
+   *
+   * It is only usable while this file is open: an open file is what keeps
+   * the archive alive, so once this file is closed every call on the
+   * returned Archive throws "Archive is not open".
    */
   getArchive(): Archive {
     const archive = invoke(() => this.file.SFileGetFileArchive());

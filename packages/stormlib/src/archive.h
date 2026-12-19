@@ -3,6 +3,9 @@
 
 #include <napi.h>
 #include "StormLib.h"
+#include "native_handle.h"
+
+class MpqFile;
 
 // Define INVALID_HANDLE_VALUE for non-Windows platforms
 #ifndef INVALID_HANDLE_VALUE
@@ -12,11 +15,16 @@
 class MpqArchive : public Napi::ObjectWrap<MpqArchive> {
 public:
   static Napi::Object Init(Napi::Env env, Napi::Object exports);
-  // Wraps an already-open archive handle (e.g. from SFileOpenFileArchive or
-  // SFileGetFileArchive). When `owned` is false, Close()/the destructor will
-  // not call SFileCloseArchive — the handle is borrowed from its original
-  // opener and closing it here would be a double-close.
-  static Napi::Object NewInstance(Napi::Env env, HANDLE hMpq, bool owned);
+  // Wraps a nested archive handle from SFileOpenFileArchive. It owns the
+  // handle and shares the parent's lock (it reads through the parent).
+  static Napi::Object NewInstance(Napi::Env env, HANDLE hMpq, ArchiveLock lock);
+  // Wraps the handle from SFileGetFileArchive. The handle is borrowed:
+  // SFileGetFileArchive takes no reference, so it is only guaranteed alive
+  // while `file` is open (an open file keeps its archive alive). The wrapper
+  // keeps `file` reachable and stops being usable once `file` closes; its
+  // Close()/destructor never call SFileCloseArchive.
+  static Napi::Object NewBorrowed(Napi::Env env, HANDLE hMpq, ArchiveLock lock,
+                                  Napi::Object fileObj, MpqFile* file);
   MpqArchive(const Napi::CallbackInfo& info);
   ~MpqArchive();
 
@@ -81,10 +89,16 @@ private:
   static Napi::Value GetLocale(const Napi::CallbackInfo& info);
   static Napi::Value SetLocale(const Napi::CallbackInfo& info);
 
+  // Open and safe to use: a borrowed handle also needs its source file open.
+  bool Usable() const;
+
   // Member variables
   HANDLE hMpq;
   bool isOpen;
   bool owned = true;
+  MpqFile* sourceFile = nullptr;      // borrowed handles only
+  Napi::ObjectReference sourceFileRef; // keeps sourceFile alive
+  ArchiveLock lock = std::make_shared<std::mutex>();
   int pendingOps = 0;  // async workers currently using hMpq (see native_handle.h)
 };
 

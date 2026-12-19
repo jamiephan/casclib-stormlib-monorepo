@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Archive, MPQ_CREATE_LISTFILE } from '../lib';
 
 const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'dist', 'cli.js');
@@ -118,5 +119,21 @@ describe('stormlib CLI', () => {
     const destination = path.join(directory, 'output.bin');
     expect(run('extract', archivePath, 'missing', destination).status).toBe(1);
     expect(fs.existsSync(destination)).toBe(false);
+  });
+
+  it('escapes control characters in archive-supplied names when listing', () => {
+    // Archive names are untrusted: an ESC sequence or other control character
+    // in a name must not reach the terminal raw. (StormLib's listfile already
+    // splits names on newlines, so those cannot appear in a listed name.)
+    const archive = Archive.create(archivePath, { flags: MPQ_CREATE_LISTFILE });
+    archive.writeFile('evil\x1b[2Jname\x07.txt', 'x');
+    archive.close();
+
+    const result = run('list', archivePath);
+    expect(result.status).toBe(0);
+    const out = result.stdout.toString();
+    expect(out).not.toMatch(/[\x00-\x09\x0b-\x1f]/);
+    expect(out.trim().split('\n').filter(name => name !== '(listfile)'))
+      .toEqual(['evil\\x1b[2Jname\\x07.txt']);
   });
 });

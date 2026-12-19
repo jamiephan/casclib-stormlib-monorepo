@@ -11,10 +11,11 @@ class OpenArchiveWorker : public PromiseWorker {
 public:
   OpenArchiveWorker(Napi::Env env, Napi::Object receiver, MpqArchive* archive,
                     std::string path, DWORD flags)
-    : PromiseWorker(env, "stormlib:openAsync", receiver, archive->pendingOps),
+    : PromiseWorker(env, "stormlib:openAsync", receiver, archive->pendingOps,
+                    archive->lock),
       archive(archive), path(std::move(path)), flags(flags), hMpq(nullptr) {}
 
-  void Execute() override {
+  void Run() override {
     if (!SFileOpenArchive(path.c_str(), 0, flags, &hMpq)) {
       Fail("Failed to open MPQ archive: " + path);
     }
@@ -40,22 +41,24 @@ class OpenFileArchiveWorker : public PromiseWorker {
 public:
   OpenFileArchiveWorker(Napi::Env env, Napi::Object receiver, MpqArchive* parent,
                         std::string fileName, DWORD priority, DWORD flags)
-    : PromiseWorker(env, "stormlib:openFileArchiveAsync", receiver, parent->pendingOps),
-      hParentMpq(parent->hMpq), fileName(std::move(fileName)),
+    : PromiseWorker(env, "stormlib:openFileArchiveAsync", receiver, parent->pendingOps,
+                    parent->lock),
+      hParentMpq(parent->hMpq), parentLock(parent->lock), fileName(std::move(fileName)),
       priority(priority), flags(flags), hMpq(nullptr) {}
 
-  void Execute() override {
+  void Run() override {
     if (!SFileOpenFileArchive(hParentMpq, fileName.c_str(), priority, flags, &hMpq)) {
       Fail("Failed to open nested MPQ archive: " + fileName);
     }
   }
 
   Napi::Value Result() override {
-    return MpqArchive::NewInstance(Env(), hMpq, true);
+    return MpqArchive::NewInstance(Env(), hMpq, parentLock);
   }
 
 private:
   HANDLE hParentMpq;
+  ArchiveLock parentLock;
   std::string fileName;
   DWORD priority;
   DWORD flags;
@@ -67,10 +70,11 @@ class ExtractFileWorker : public PromiseWorker {
 public:
   ExtractFileWorker(Napi::Env env, Napi::Object receiver, MpqArchive* archive,
                     std::string source, std::string dest)
-    : PromiseWorker(env, "stormlib:extractFileAsync", receiver, archive->pendingOps),
+    : PromiseWorker(env, "stormlib:extractFileAsync", receiver, archive->pendingOps,
+                    archive->lock),
       hMpq(archive->hMpq), source(std::move(source)), dest(std::move(dest)) {}
 
-  void Execute() override {
+  void Run() override {
     if (!SFileExtractFile(hMpq, source.c_str(), dest.c_str(), 0)) {
       Fail("Failed to extract file: " + source);
     }
@@ -146,20 +150,39 @@ MpqArchive::MpqArchive(const Napi::CallbackInfo& info)
 
 MpqArchive::~MpqArchive() {
   if (isOpen && hMpq && owned) {
+    std::lock_guard<std::mutex> guard(*lock);
     SFileCloseArchive(hMpq);
   }
   hMpq = nullptr;
   isOpen = false;
 }
 
-Napi::Object MpqArchive::NewInstance(Napi::Env env, HANDLE hMpq, bool owned) {
+Napi::Object MpqArchive::NewInstance(Napi::Env env, HANDLE hMpq, ArchiveLock lock) {
   Napi::EscapableHandleScope scope(env);
   Napi::Object obj = constructor.New({});
   MpqArchive* archive = Napi::ObjectWrap<MpqArchive>::Unwrap(obj);
   archive->hMpq = hMpq;
   archive->isOpen = true;
-  archive->owned = owned;
+  archive->lock = std::move(lock);
   return scope.Escape(napi_value(obj)).ToObject();
+}
+
+Napi::Object MpqArchive::NewBorrowed(Napi::Env env, HANDLE hMpq, ArchiveLock lock,
+                                     Napi::Object fileObj, MpqFile* file) {
+  Napi::EscapableHandleScope scope(env);
+  Napi::Object obj = constructor.New({});
+  MpqArchive* archive = Napi::ObjectWrap<MpqArchive>::Unwrap(obj);
+  archive->hMpq = hMpq;
+  archive->isOpen = true;
+  archive->owned = false;
+  archive->lock = std::move(lock);
+  archive->sourceFile = file;
+  archive->sourceFileRef = Napi::Persistent(fileObj);
+  return scope.Escape(napi_value(obj)).ToObject();
+}
+
+bool MpqArchive::Usable() const {
+  return isOpen && hMpq && (owned || (sourceFile && sourceFile->IsOpen()));
 }
 
 Napi::Value MpqArchive::Open(const Napi::CallbackInfo& info) {
@@ -267,10 +290,17 @@ Napi::Value MpqArchive::Close(const Napi::CallbackInfo& info) {
   }
 
   if (hMpq && owned) {
+    std::lock_guard<std::mutex> guard(*lock);
     SFileCloseArchive(hMpq);
   }
   hMpq = nullptr;
   isOpen = false;
+  // Leave the object in a fresh state, so a later Open/Create on it starts
+  // a new archive rather than inheriting a borrowed or nested identity.
+  owned = true;
+  sourceFile = nullptr;
+  sourceFileRef.Reset();
+  lock = std::make_shared<std::mutex>();
 
   return Napi::Boolean::New(env, true);
 }
@@ -278,7 +308,8 @@ Napi::Value MpqArchive::Close(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -300,14 +331,15 @@ Napi::Value MpqArchive::OpenFile(const Napi::CallbackInfo& info) {
   }
 
   // Create an MpqFile object
-  Napi::Object fileObj = MpqFile::NewInstance(env, hFile);
+  Napi::Object fileObj = MpqFile::NewInstance(env, hFile, lock);
   return fileObj;
 }
 
 Napi::Value MpqArchive::OpenFileArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -333,14 +365,15 @@ Napi::Value MpqArchive::OpenFileArchive(const Napi::CallbackInfo& info) {
     return env.Null();
   }
 
-  // The nested archive is a genuinely new, independently-owned handle.
-  return MpqArchive::NewInstance(env, hNestedMpq, true);
+  // The nested archive is a new, independently-owned handle that reads
+  // through this one, so it shares this archive's lock.
+  return MpqArchive::NewInstance(env, hNestedMpq, lock);
 }
 
 Napi::Value MpqArchive::OpenFileArchiveAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Undefined();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Undefined();
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -367,7 +400,8 @@ Napi::Value MpqArchive::OpenFileArchiveAsync(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::HasFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -384,7 +418,8 @@ Napi::Value MpqArchive::HasFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::ExtractFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source and destination paths")
@@ -406,7 +441,7 @@ Napi::Value MpqArchive::ExtractFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::ExtractFileAsync(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Undefined();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Undefined();
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source and destination paths")
@@ -424,7 +459,8 @@ Napi::Value MpqArchive::ExtractFileAsync(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::AddFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -451,7 +487,8 @@ Napi::Value MpqArchive::AddFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::RemoveFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -472,7 +509,8 @@ Napi::Value MpqArchive::RemoveFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::RenameFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected old and new filenames")
@@ -494,7 +532,8 @@ Napi::Value MpqArchive::RenameFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::Compact(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (!SFileCompactArchive(hMpq, nullptr, 0)) {
     ThrowStormError(env, "Failed to compact archive");
@@ -507,7 +546,8 @@ Napi::Value MpqArchive::Compact(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetMaxFileCount(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD maxFileCount = 0;
   SFileGetFileInfo(hMpq, SFileMpqHashTableSize, &maxFileCount, sizeof(maxFileCount), nullptr);
@@ -518,7 +558,8 @@ Napi::Value MpqArchive::GetMaxFileCount(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::Flush(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (!SFileFlushArchive(hMpq)) {
     ThrowStormError(env, "Failed to flush archive");
@@ -531,7 +572,8 @@ Napi::Value MpqArchive::Flush(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SetMaxFileCount(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected max file count as first argument")
@@ -552,7 +594,8 @@ Napi::Value MpqArchive::SetMaxFileCount(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD attributes = SFileGetAttributes(hMpq);
   return Napi::Number::New(env, attributes);
@@ -561,7 +604,8 @@ Napi::Value MpqArchive::GetAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SetAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected attributes flags as first argument")
@@ -582,7 +626,8 @@ Napi::Value MpqArchive::SetAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::AddFileEx(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -619,7 +664,8 @@ Napi::Value MpqArchive::AddFileEx(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::VerifyFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -641,7 +687,8 @@ Napi::Value MpqArchive::VerifyFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::VerifyArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD result = SFileVerifyArchive(hMpq);
   return Napi::Number::New(env, result);
@@ -670,7 +717,8 @@ Napi::Value MpqArchive::SetLocale(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::SignArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   DWORD signatureType = 0; // Default signature type
   if (info.Length() > 0 && info[0].IsNumber()) {
@@ -688,7 +736,8 @@ Napi::Value MpqArchive::SignArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetFileChecksums(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -698,23 +747,32 @@ Napi::Value MpqArchive::GetFileChecksums(const Napi::CallbackInfo& info) {
 
   std::string filename = info[0].As<Napi::String>().Utf8Value();
   DWORD crc32 = 0;
-  char md5[33] = {0}; // 32 chars + null terminator
+  unsigned char md5[MD5_DIGEST_SIZE] = {0}; // raw digest bytes, not a string
 
-  if (!SFileGetFileChecksums(hMpq, filename.c_str(), &crc32, md5)) {
+  if (!SFileGetFileChecksums(hMpq, filename.c_str(), &crc32, reinterpret_cast<char*>(md5))) {
     ThrowStormError(env, "Failed to get file checksums");
     return env.Null();
   }
 
+  static const char hexDigits[] = "0123456789abcdef";
+  std::string md5Hex;
+  md5Hex.reserve(MD5_DIGEST_SIZE * 2);
+  for (unsigned char byte : md5) {
+    md5Hex.push_back(hexDigits[byte >> 4]);
+    md5Hex.push_back(hexDigits[byte & 0x0F]);
+  }
+
   Napi::Object result = Napi::Object::New(env);
   result.Set("crc32", Napi::Number::New(env, crc32));
-  result.Set("md5", Napi::String::New(env, md5));
+  result.Set("md5", Napi::String::New(env, md5Hex));
   return result;
 }
 
 Napi::Value MpqArchive::AddListFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected listfile path as first argument")
@@ -731,7 +789,8 @@ Napi::Value MpqArchive::AddListFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::OpenPatchArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected patch archive path as first argument")
@@ -764,7 +823,8 @@ Napi::Value MpqArchive::OpenPatchArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::IsPatchedArchive(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   bool isPatched = SFileIsPatchedArchive(hMpq);
   return Napi::Boolean::New(env, isPatched);
@@ -773,7 +833,8 @@ Napi::Value MpqArchive::IsPatchedArchive(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::FindFirstFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   std::string mask = "*";
   if (info.Length() > 0 && info[0].IsString()) {
@@ -813,7 +874,8 @@ Napi::Value MpqArchive::FindFirstFile(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::EnumLocales(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -848,7 +910,8 @@ Napi::Value MpqArchive::EnumLocales(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::CreateFile(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 3 || !info[0].IsString() || !info[1].IsNumber() || !info[2].IsNumber()) {
     Napi::TypeError::New(env, "Expected filename, file time, and file size")
@@ -877,14 +940,15 @@ Napi::Value MpqArchive::CreateFile(const Napi::CallbackInfo& info) {
   }
 
   // Create an MpqFile object
-  Napi::Object fileObj = MpqFile::NewInstance(env, hFile);
+  Napi::Object fileObj = MpqFile::NewInstance(env, hFile, lock);
   return fileObj;
 }
 
 Napi::Value MpqArchive::AddWave(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
     Napi::TypeError::New(env, "Expected source path and archive name")
@@ -916,7 +980,8 @@ Napi::Value MpqArchive::AddWave(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::UpdateFileAttributes(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsString()) {
     Napi::TypeError::New(env, "Expected filename as first argument")
@@ -937,7 +1002,8 @@ Napi::Value MpqArchive::UpdateFileAttributes(const Napi::CallbackInfo& info) {
 Napi::Value MpqArchive::GetFileInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
 
-  if (!RequireUsable(env, isOpen && hMpq, pendingOps, "Archive")) return env.Null();
+  if (!RequireUsable(env, Usable(), pendingOps, "Archive")) return env.Null();
+  std::lock_guard<std::mutex> guard(*lock);
 
   if (info.Length() < 1 || !info[0].IsNumber()) {
     Napi::TypeError::New(env, "Expected info class as first argument")

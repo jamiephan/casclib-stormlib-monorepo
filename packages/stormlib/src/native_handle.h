@@ -14,15 +14,26 @@
 // any other call on the same JS object (including close()) throws instead of
 // racing it. Await the Promise first.
 //
+// Archive lock: StormLib is not thread-safe, and every handle derived from
+// one archive (its files, nested archives, the borrowed archive returned by
+// SFileGetFileArchive) shares that archive's internal state. They all share
+// one ArchiveLock: workers hold it for the whole of Execute(), and sync
+// methods hold it around their StormLib call, so a sync call on a sibling
+// object waits for an in-flight worker instead of racing it.
+//
 // Guard errors carry a code like library errors (ERROR_INVALID_HANDLE for
 // "not open", ERROR_CAN_NOT_COMPLETE for "busy"), so the TS layer turns them
 // into the package error type too.
 
 #include <napi.h>
 #include <cerrno>
+#include <memory>
+#include <mutex>
 #include <string>
 #include "StormLib.h"
 #include "errors.h"
+
+using ArchiveLock = std::shared_ptr<std::mutex>;
 
 inline bool RequireIdle(Napi::Env env, int pendingOps, const char* what) {
   if (pendingOps > 0) {
@@ -52,13 +63,18 @@ public:
   }
 
 protected:
-  PromiseWorker(Napi::Env env, const char* name, Napi::Object receiver, int& pendingOps)
+  PromiseWorker(Napi::Env env, const char* name, Napi::Object receiver, int& pendingOps,
+                ArchiveLock lock)
     : Napi::AsyncWorker(env, name),
       deferred(Napi::Promise::Deferred::New(env)),
       receiverRef(Napi::Persistent(receiver)),
-      pendingOps(pendingOps) {
+      pendingOps(pendingOps),
+      lock(std::move(lock)) {
     ++pendingOps;
   }
+
+  // Worker thread, with the archive lock held: do the StormLib work.
+  virtual void Run() = 0;
 
   // Worker thread: record the library error and fail the Promise.
   void Fail(const std::string& message) {
@@ -71,6 +87,11 @@ protected:
   virtual Napi::Value Result() = 0;
 
 private:
+  void Execute() final {
+    std::lock_guard<std::mutex> guard(*lock);
+    Run();
+  }
+
   void OnOK() final {
     --pendingOps;
     deferred.Resolve(Result());
@@ -85,6 +106,7 @@ private:
   Napi::Promise::Deferred deferred;
   Napi::ObjectReference receiverRef;
   int& pendingOps;
+  ArchiveLock lock;
   uint32_t errorCode = 0;
   int errnoValue = 0;
 };

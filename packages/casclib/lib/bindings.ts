@@ -141,7 +141,8 @@ export interface CascStorage {
   openOnlineAsync(path: string, flags: number): Promise<boolean>;
 
   // File operations
-  CascOpenFile(filename: string, flags: number): CascFile;
+  /** `filename` is a name (CASC_OPEN_BY_NAME), a 16-byte key Buffer (CASC_OPEN_BY_CKEY/EKEY) or a FileDataId (CASC_OPEN_BY_FILEID). */
+  CascOpenFile(filename: string | Buffer | number, flags: number): CascFile;
   CascGetFileInfo(filename: string): { name: string; size: number } | null;
   fileExists(filename: string): boolean;  // Helper function, not in CascLib.h
 

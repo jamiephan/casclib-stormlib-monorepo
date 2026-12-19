@@ -6,7 +6,10 @@ import {
   CascStorageBinding,
   CascFileInfoClass,
   FILE_CURRENT,
-  FILE_END
+  FILE_END,
+  CASC_OPEN_BY_CKEY,
+  CASC_OPEN_BY_EKEY,
+  CASC_OPEN_BY_FILEID
 } from "../lib";
 import * as fs from "fs";
 import * as path from "path";
@@ -176,6 +179,34 @@ describe("CascLib - Heroes of the Storm (hero)", () => {
 
       // Both should read the same content
       expect(content1.equals(content2)).toBe(true);
+    });
+
+    it("opens by CKey from a 16-byte Buffer and rejects other name types", () => {
+      const fileName = "mods/core.stormmod/base.stormdata/DataBuildId.txt";
+      const entry = storage.listFiles(/DataBuildId\.txt$/i)
+        .find(e => e.fileName.replace(/\\/g, "/").toLowerCase() === fileName.toLowerCase());
+      expect(entry).toBeDefined();
+
+      const expected = storage.readFile(fileName);
+      const byKey = storage.openFile(entry!.ckey, { flags: CASC_OPEN_BY_CKEY });
+      try {
+        expect(byKey.readAll().equals(expected)).toBe(true);
+      } finally {
+        byKey.close();
+      }
+
+      // A string or a short Buffer must not be read as a 16-byte key.
+      expect(() => storage.openFile(fileName, { flags: CASC_OPEN_BY_CKEY })).toThrow(/16-byte Buffer/);
+      expect(() => storage.openFile(Buffer.alloc(4), { flags: CASC_OPEN_BY_EKEY })).toThrow(/16-byte Buffer/);
+      expect(() => storage.openFile(fileName, { flags: CASC_OPEN_BY_FILEID })).toThrow(/FileDataId number/);
+      expect(() => storage.openFile(entry!.ckey)).toThrow(/Expected filename/);
+    });
+
+    it("rejects non-number key names for encryption keys", () => {
+      const binding = storage as unknown as { binding: { CascAddStringEncryptionKey(a: unknown, b: unknown): boolean; CascAddEncryptionKey(a: unknown, b: unknown): boolean } };
+      expect(() => binding.binding.CascAddStringEncryptionKey("x", "00".repeat(16))).toThrow(/keyName \(number\)/);
+      expect(() => binding.binding.CascAddStringEncryptionKey(1, 5)).toThrow(/keyName \(number\)/);
+      expect(() => binding.binding.CascAddEncryptionKey("x", Buffer.alloc(16))).toThrow(/keyName \(number\)/);
     });
   });
 

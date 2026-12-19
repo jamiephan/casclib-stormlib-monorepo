@@ -3,11 +3,14 @@
 
 #include <napi.h>
 #include "StormLib.h"
+#include "native_handle.h"
 
 class MpqFile : public Napi::ObjectWrap<MpqFile> {
 public:
   static Napi::Object Init(Napi::Env env, Napi::Object exports);
-  static Napi::Object NewInstance(Napi::Env env, HANDLE hFile);
+  // `lock` is the lock of the archive the file was opened from.
+  static Napi::Object NewInstance(Napi::Env env, HANDLE hFile, ArchiveLock lock);
+  bool IsOpen() const { return isOpen && hFile; }
   MpqFile(const Napi::CallbackInfo& info);
   ~MpqFile();
 
@@ -34,6 +37,7 @@ private:
   HANDLE hFile;
   bool isOpen;
   int pendingOps = 0;  // async workers currently using hFile (see native_handle.h)
+  ArchiveLock lock;
 };
 
 #endif // STORMLIB_FILE_H

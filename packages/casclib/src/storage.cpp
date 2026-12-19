@@ -4,6 +4,7 @@
 #include "errors.h"
 #include "native_handle.h"
 #include <string>
+#include <vector>
 
 Napi::FunctionReference CascStorage::constructor;
 
@@ -194,22 +195,65 @@ Napi::Value CascStorage::OpenFile(const Napi::CallbackInfo& info) {
 
   if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
-  if (info.Length() < 1 || !info[0].IsString()) {
-    Napi::TypeError::New(env, "Expected filename as first argument")
-      .ThrowAsJavaScriptException();
-    return env.Null();
-  }
-
-  std::string filename = info[0].As<Napi::String>().Utf8Value();
   DWORD dwFlags = CASC_OPEN_BY_NAME;
-
   if (info.Length() > 1 && info[1].IsNumber()) {
     dwFlags = info[1].As<Napi::Number>().Uint32Value();
   }
 
+  // CascOpenFile reinterprets its name argument according to the open type:
+  // a C string (by name), a pointer to a 16-byte key (by CKey/EKey), or the
+  // FileDataId itself cast to a pointer (by file ID). Require the matching JS
+  // type so a short string is never read as a 16-byte key.
+  std::string filename;
+  std::vector<BYTE> key;
+  const void* pvFileName = nullptr;
+  std::string label;
+
+  switch (dwFlags & CASC_OPEN_TYPE_MASK) {
+    case CASC_OPEN_BY_NAME:
+      if (info.Length() < 1 || !info[0].IsString()) {
+        Napi::TypeError::New(env, "Expected filename as first argument")
+          .ThrowAsJavaScriptException();
+        return env.Null();
+      }
+      filename = info[0].As<Napi::String>().Utf8Value();
+      pvFileName = filename.c_str();
+      label = filename;
+      break;
+    case CASC_OPEN_BY_CKEY:
+    case CASC_OPEN_BY_EKEY: {
+      if (info.Length() < 1 || !info[0].IsBuffer() ||
+          info[0].As<Napi::Buffer<BYTE>>().Length() != MD5_HASH_SIZE) {
+        Napi::TypeError::New(env, "Opening by CKey/EKey expects a 16-byte Buffer as first argument")
+          .ThrowAsJavaScriptException();
+        return env.Null();
+      }
+      Napi::Buffer<BYTE> buf = info[0].As<Napi::Buffer<BYTE>>();
+      key.assign(buf.Data(), buf.Data() + MD5_HASH_SIZE);
+      pvFileName = key.data();
+      label = "<key>";
+      break;
+    }
+    case CASC_OPEN_BY_FILEID: {
+      if (info.Length() < 1 || !info[0].IsNumber()) {
+        Napi::TypeError::New(env, "Opening by file ID expects a FileDataId number as first argument")
+          .ThrowAsJavaScriptException();
+        return env.Null();
+      }
+      DWORD fileDataId = info[0].As<Napi::Number>().Uint32Value();
+      pvFileName = CASC_FILE_DATA_ID(fileDataId);
+      label = "FileDataId " + std::to_string(fileDataId);
+      break;
+    }
+    default:
+      Napi::TypeError::New(env, "Unsupported open type in flags")
+        .ThrowAsJavaScriptException();
+      return env.Null();
+  }
+
   HANDLE hFile;
-  if (!CascOpenFile(hStorage, filename.c_str(), CASC_LOCALE_ALL, dwFlags, &hFile)) {
-    ThrowCascError(env, "Failed to open file: " + filename);
+  if (!CascOpenFile(hStorage, pvFileName, CASC_LOCALE_ALL, dwFlags, &hFile)) {
+    ThrowCascError(env, "Failed to open file: " + label);
     return env.Null();
   }
 
@@ -550,8 +594,8 @@ Napi::Value CascStorage::AddEncryptionKey(const Napi::CallbackInfo& info) {
 
   if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
-  if (info.Length() < 2) {
-    Napi::TypeError::New(env, "Expected keyName and key as arguments")
+  if (info.Length() < 2 || !info[0].IsNumber()) {
+    Napi::TypeError::New(env, "Expected keyName (number) and key as arguments")
       .ThrowAsJavaScriptException();
     return env.Null();
   }
@@ -583,8 +627,8 @@ Napi::Value CascStorage::AddStringEncryptionKey(const Napi::CallbackInfo& info) 
 
   if (!RequireUsable(env, isOpen && hStorage, pendingOps, "Storage")) return env.Null();
 
-  if (info.Length() < 2) {
-    Napi::TypeError::New(env, "Expected keyName and key string as arguments")
+  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsString()) {
+    Napi::TypeError::New(env, "Expected keyName (number) and key string as arguments")
       .ThrowAsJavaScriptException();
     return env.Null();
   }
