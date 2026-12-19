@@ -120,7 +120,7 @@ const { Archive, File } = require('@jamiephan/stormlib');
 import { MPQArchiveBinding, MPQArchive, MPQFile } from '@jamiephan/stormlib';
 ```
 
-### Quick start (modern API)
+### Quick start
 
 ```typescript
 import { Archive, StormError } from '@jamiephan/stormlib';
@@ -148,6 +148,26 @@ try {
 }
 ```
 
+#### Automatic cleanup with `using`
+
+`Archive` and `File` implement `Symbol.dispose`, so they also work with the JavaScript
+[`using` declaration](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/using)
+(Node ≥24, TypeScript ≥5.2). A `using` variable is closed automatically when its
+enclosing block or function exits, including when it throws, so it replaces the
+`try/finally` + `close()` pair. `using` is optional: examples in this README that
+open an archive or file show the explicit `close()` form first and the `using` form after it.
+
+```typescript
+import { Archive } from '@jamiephan/stormlib';
+
+async function main() {
+  using archive = await Archive.openAsync('/path/to/war3map.w3x');
+
+  const script = await archive.readFileAsync('war3map.j', 'utf-8');
+  await archive.extractFileAsync('war3map.j', '/tmp/war3map.j');
+} // archive.close() runs here
+```
+
 ### Opening an MPQ Archive
 
 ```typescript
@@ -163,6 +183,17 @@ if (archive.hasFile('war3map.j')) {
 
 // Get maximum file count
 console.log(`Max files: ${archive.getMaxFileCount()}`);
+
+archive.close();
+```
+
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/archive.mpq');
+  console.log(`Max files: ${archive.getMaxFileCount()}`);
+} // archive.close() runs here
 ```
 
 ### Reading Files
@@ -189,6 +220,16 @@ console.log(`Size: ${file.getSize()}, Position: ${file.getPosition()}`);
 
 // Close the file when done
 file.close();
+```
+
+With `using`:
+
+```typescript
+{
+  using file = archive.openFile('war3map.j');
+  const content = file.readAll();
+  console.log(`Size: ${file.getSize()}`);
+} // file.close() runs here
 ```
 
 ### Creating and Modifying Archives
@@ -222,6 +263,16 @@ archive.compact();
 archive.close();
 ```
 
+With `using`:
+
+```typescript
+{
+  using archive = Archive.create('/path/to/new-archive.mpq', { maxFileCount: 1000 });
+  archive.writeFile('readme.txt', 'Hello, MPQ!');
+  archive.compact();
+} // archive.close() runs here
+```
+
 ### Extracting Files
 
 ```typescript
@@ -234,6 +285,15 @@ if (success) {
 }
 
 archive.close();
+```
+
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/game.mpq');
+  archive.extractFile('Data\\main.xml', '/output/main.xml');
+} // archive.close() runs here
 ```
 
 ### Complete Example
@@ -273,6 +333,29 @@ function processArchive() {
 processArchive();
 ```
 
+With `using`:
+
+```typescript
+import { Archive } from '@jamiephan/stormlib';
+import * as fs from 'fs';
+
+function processArchive() {
+  using archive = Archive.open('/path/to/warcraft3.mpq');
+
+  if (archive.hasFile('war3map.j')) {
+    using file = archive.openFile('war3map.j');
+    const content = file.readAll();
+    console.log(`File size: ${file.getSize()} bytes`);
+    fs.writeFileSync('/output/war3map.j', content);
+  } // file.close() runs here
+
+  archive.addFile('/local/custom.txt', 'custom.txt');
+  archive.compact();
+} // archive.close() runs here
+
+processArchive();
+```
+
 ### Advanced Examples
 
 #### Listing All Files in an Archive
@@ -306,6 +389,17 @@ for (const entry of archive.files('*.j')) {
 archive.close();
 ```
 
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/game.mpq');
+  for (const entry of archive.files('*.j')) {
+    console.log(entry.name);
+  }
+} // archive.close() runs here
+```
+
 #### Working with Patches
 
 ```typescript
@@ -329,6 +423,18 @@ const content = file.readAll();
 file.close();
 
 archive.close();
+```
+
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/base.mpq', { flags: MPQ_OPEN_READ_ONLY });
+  archive.openPatchArchive('/path/to/patch-1.mpq');
+
+  using file = archive.openFile('some-file.txt');
+  const content = file.readAll();
+} // file.close(), then archive.close(), run here
 ```
 
 #### Creating Files Programmatically
@@ -357,6 +463,19 @@ file.finish();
 archive.close();
 ```
 
+With `using`:
+
+```typescript
+{
+  using archive = Archive.create('/path/to/new.mpq', { maxFileCount: 100 });
+  const data = Buffer.from('Hello, World!', 'utf-8');
+
+  const file = archive.createFile('greeting.txt', data.length, { flags: MPQ_FILE_COMPRESS });
+  file.write(data, MPQ_COMPRESSION_ZLIB);
+  file.finish(); // finish() commits and closes the file
+} // archive.close() runs here
+```
+
 #### Archive Verification and Signing
 
 ```typescript
@@ -381,6 +500,16 @@ console.log(`MD5: ${checksums.md5}`);
 archive.signArchive();
 
 archive.close();
+```
+
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/archive.mpq');
+  console.log(`Signature verification: ${archive.verifyArchive()}`);
+  console.log(`File verification: ${archive.verifyFile('war3map.j', SFILE_VERIFY_ALL)}`);
+} // archive.close() runs here
 ```
 
 #### Batch Operations and Utilities
@@ -414,6 +543,17 @@ console.log(`Space saved: ${((1 - ratio) * 100).toFixed(1)}%`);
 archive.close();
 ```
 
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/game.mpq');
+  const { extracted, failed } = archive.extractFiles('/output/data', '*.xml');
+  console.log(`Extracted ${extracted.length} XML files (${failed.length} failed)`);
+  console.log(`Compression: ${(archive.getStats().compressionRatio * 100).toFixed(1)}%`);
+} // archive.close() runs here
+```
+
 ## API Reference
 
 ### Archive
@@ -421,11 +561,24 @@ archive.close();
 #### Opening and Creating
 
 An `Archive` is always open: obtain one from a static factory, and it stays
-open until `close()` (or the end of a `using` block).
+open until `close()`.
 
 ```typescript
-using archive = Archive.open('/path/to/archive.mpq');
-// ... closed automatically when the block ends
+const archive = Archive.open('/path/to/archive.mpq');
+try {
+  // ...
+} finally {
+  archive.close();
+}
+```
+
+With `using`:
+
+```typescript
+{
+  using archive = Archive.open('/path/to/archive.mpq');
+  // ...
+} // archive.close() runs here
 ```
 
 ##### `Archive.open(path: string, options?: ArchiveOpenOptions): Archive`
@@ -1554,6 +1707,32 @@ StormLib `code` and its symbolic `codeName`. Close archives and files with
 ```typescript
 import { Archive, StormError, StormErrorCode } from '@jamiephan/stormlib';
 
+let archive: Archive | undefined;
+try {
+  archive = Archive.open('/path/to/archive.mpq');
+
+  if (archive.hasFile('some-file.txt')) {
+    const file = archive.openFile('some-file.txt');
+    try {
+      const content = file.readAll();
+    } finally {
+      file.close();
+    }
+  }
+} catch (error) {
+  if (error instanceof StormError && error.code === StormErrorCode.FileNotFound) {
+    console.error('Archive not found');
+  } else {
+    throw error;
+  }
+} finally {
+  archive?.close();
+}
+```
+
+With `using`:
+
+```typescript
 try {
   using archive = Archive.open('/path/to/archive.mpq');
 
@@ -1567,7 +1746,7 @@ try {
   } else {
     throw error;
   }
-}
+} // file and archive are closed before the catch block runs
 ```
 
 ## License

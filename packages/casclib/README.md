@@ -116,7 +116,7 @@ import {
 } from '@jamiephan/casclib';
 ```
 
-### Quick start (modern API)
+### Quick start
 
 ```typescript
 import { Storage, CascError } from '@jamiephan/casclib';
@@ -146,9 +146,29 @@ try {
 }
 ```
 
+#### Automatic cleanup with `using`
+
+`Storage` and `File` implement `Symbol.dispose`, so they also work with the JavaScript
+[`using` declaration](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/using)
+(Node ≥24, TypeScript ≥5.2). A `using` variable is closed automatically when its
+enclosing block or function exits, including when it throws, so it replaces the
+`try/finally` + `close()` pair. `using` is optional: examples in this README that
+open a storage or file show the explicit `close()` form first and the `using` form after it.
+
+```typescript
+import { Storage } from '@jamiephan/casclib';
+
+async function main() {
+  using storage = await Storage.openOnlineAsync('/tmp/casc-cache*hero*us');
+
+  const buf = await storage.readFileAsync('mods/core.stormmod/base.stormdata/DataBuildId.txt');
+  console.log(buf.toString('utf-8'));
+} // storage.close() runs here
+```
+
 ### Opening a CASC Storage
 
-A `Storage` is always open: obtain one from a static factory, and close it when done (or declare it with `using`).
+A `Storage` is always open: obtain one from a static factory, and close it when done.
 
 ```typescript
 import { Storage } from '@jamiephan/casclib';
@@ -192,12 +212,25 @@ const json = JSON.parse(storage.readFile('some/config.json', 'utf-8'));
 const asyncText = await storage.readFileAsync('mods/core.stormmod/base.stormdata/DataBuildId.txt', 'utf-8');
 
 // Streaming reads through a File
-using file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
-const chunk = file.read(1024); // Read up to 1024 bytes
-file.setPosition(0);           // Back to the beginning
-console.log(`Size: ${file.getSize()}, Position: ${file.getPosition()}`);
-const content = file.readAll();
-// file.close() runs at the end of the enclosing block
+const file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
+try {
+  const chunk = file.read(1024); // Read up to 1024 bytes
+  file.setPosition(0);           // Back to the beginning
+  console.log(`Size: ${file.getSize()}, Position: ${file.getPosition()}`);
+  const content = file.readAll();
+} finally {
+  file.close();
+}
+```
+
+With `using`:
+
+```typescript
+{
+  using file = storage.openFile('mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml');
+  const chunk = file.read(1024);
+  const content = file.readAll();
+} // file.close() runs here
 ```
 
 ### Online Storage
@@ -230,6 +263,18 @@ try {
 } finally {
   storage.close();
 }
+```
+
+With `using`:
+
+```typescript
+async function readOnline() {
+  using storage = await Storage.openOnlineAsync('/tmp/casc/cache*hero*us');
+  const name = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
+  if (storage.hasFile(name)) {
+    console.log(await storage.readFileAsync(name, 'utf-8'));
+  }
+} // storage.close() runs here
 ```
 
 ### Finding Files
@@ -280,6 +325,32 @@ if (keyData) {
 import { Storage, CascError } from '@jamiephan/casclib';
 
 async function readGameFile() {
+  const storage = await Storage.openAsync('/path/to/heroes/HeroesData');
+
+  try {
+    const heroDataPath = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
+    if (!storage.hasFile(heroDataPath)) return;
+
+    const content = await storage.readFileAsync(heroDataPath, 'utf-8');
+    console.log(`File size: ${storage.getFileSize(heroDataPath)} bytes`);
+    console.log('Content:', content);
+  } catch (err) {
+    if (err instanceof CascError) console.error(err.codeName, err.message);
+    throw err;
+  } finally {
+    storage.close();
+  }
+}
+
+readGameFile();
+```
+
+With `using`:
+
+```typescript
+import { Storage, CascError } from '@jamiephan/casclib';
+
+async function readGameFile() {
   using storage = await Storage.openAsync('/path/to/heroes/HeroesData');
 
   const heroDataPath = 'mods/heroesdata.stormmod/base.stormdata/gamedata/heroes/abathurdata/abathurdata.xml';
@@ -293,7 +364,7 @@ async function readGameFile() {
     if (err instanceof CascError) console.error(err.codeName, err.message);
     throw err;
   }
-}
+} // storage.close() runs here, on every exit path
 
 readGameFile();
 ```
@@ -1026,8 +1097,9 @@ Every wrapper method that can fail throws a `CascError` (async methods reject wi
 ```typescript
 import { Storage, CascError, CascErrorCode } from '@jamiephan/casclib';
 
+let storage: Storage | undefined;
 try {
-  using storage = Storage.open('/path/to/storage');
+  storage = Storage.open('/path/to/storage');
   const content = storage.readFile('some-file.txt', 'utf-8');
   console.log(content);
 } catch (error) {
@@ -1036,7 +1108,24 @@ try {
   } else {
     throw error;
   }
+} finally {
+  storage?.close();
 }
+```
+
+With `using`:
+
+```typescript
+try {
+  using storage = Storage.open('/path/to/storage');
+  console.log(storage.readFile('some-file.txt', 'utf-8'));
+} catch (error) {
+  if (error instanceof CascError && error.code === CascErrorCode.FileNotFound) {
+    console.error('Missing storage or file:', error.codeName);
+  } else {
+    throw error;
+  }
+} // storage is closed before the catch block runs
 ```
 
 ## License
