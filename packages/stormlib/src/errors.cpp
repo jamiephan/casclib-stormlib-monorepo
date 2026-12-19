@@ -22,6 +22,7 @@ const char* StormErrorName(uint32_t code) {
     case ERROR_HANDLE_EOF:            return "ERROR_HANDLE_EOF";
     case ERROR_CAN_NOT_COMPLETE:      return "ERROR_CAN_NOT_COMPLETE";
     case ERROR_FILE_CORRUPT:          return "ERROR_FILE_CORRUPT";
+    case ERROR_FILE_ENCRYPTED:        return "ERROR_FILE_ENCRYPTED";
   }
   return "UNKNOWN";
 }

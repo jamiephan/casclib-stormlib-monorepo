@@ -4,8 +4,8 @@
  */
 
 // StormLib Version
-export const STORMLIB_VERSION = 0x0928;
-export const STORMLIB_VERSION_STRING = '9.40';
+export const STORMLIB_VERSION = 0x0929;
+export const STORMLIB_VERSION_STRING = '9.41';
 
 // Archive IDs
 export const ID_MPQ = 0x1A51504D;
@@ -120,8 +120,9 @@ export const BASE_PROVIDER_MASK = 0x0000000F;
 // Stream provider flags
 export const STREAM_PROVIDER_FLAT = 0x00000000;
 export const STREAM_PROVIDER_PARTIAL = 0x00000010;
-export const STREAM_PROVIDER_MPQE = 0x00000020;
-export const STREAM_PROVIDER_BLOCK4 = 0x00000030;
+export const STREAM_PROVIDER_BLOCK4 = 0x00000020;
+export const STREAM_PROVIDER_MPQE = 0x00000030;
+export const STREAM_PROVIDER_W3XE = 0x00000040;
 export const STREAM_PROVIDER_MASK = 0x000000F0;
 
 // Stream flags
