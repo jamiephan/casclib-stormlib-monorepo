@@ -194,6 +194,9 @@ importers:
 
   packages/casclib:
     dependencies:
+      '@emnapi/runtime':
+        specifier: 1.11.3
+        version: 1.11.3
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -210,6 +213,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
+      emnapi:
+        specifier: 1.11.3
+        version: 1.11.3(node-addon-api@8.9.2)
       node-gyp:
         specifier: ^13.2.0
         version: 13.2.0
@@ -228,6 +234,9 @@ importers:
 
   packages/stormlib:
     dependencies:
+      '@emnapi/runtime':
+        specifier: 1.11.3
+        version: 1.11.3
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -244,6 +253,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
+      emnapi:
+        specifier: 1.11.3
+        version: 1.11.3(node-addon-api@8.9.2)
       node-gyp:
         specifier: ^13.2.0
         version: 13.2.0
@@ -282,6 +294,9 @@ packages:
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
+
+  '@emnapi/runtime@1.11.3':
+    resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
 
   '@isaacs/nonrecursive-glob-match@1.1.9':
     resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
@@ -615,6 +630,14 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
+  emnapi@1.11.3:
+    resolution: {integrity: sha512-+/ZS90YK/rYfVOHtGLHkGffVsnmD/MAKaBHio+Y4XAtg75RLr4cveV/w0jTkUdLM1CcAlaRgG76mpIemWAlk0A==}
+    peerDependencies:
+      node-addon-api: '>= 6.1.0'
+    peerDependenciesMeta:
+      node-addon-api:
+        optional: true
+
   end-of-stream@1.4.5:
     resolution: {integrity: sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg==}
 
@@ -903,6 +926,9 @@ packages:
     resolution: {integrity: sha512-r3yUlyWK2Y942xGPwo7OOb0Qsb6/XtFfcyZxbCbvHjhg5BsyjbWwaWIrubnOprzT22aJQo5JgC4ChRlg6AscgA==}
     engines: {node: '>=14.0.0'}
 
+  tslib@2.9.1:
+    resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
+
   typescript@7.1.2:
     resolution: {integrity: sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog==}
     engines: {node: '>=16.20.0'}
@@ -1031,6 +1057,10 @@ snapshots:
       '@babel/helper-validator-identifier': 7.29.20
 
   '@bcoe/v8-coverage@1.0.2': {}
+
+  '@emnapi/runtime@1.11.3':
+    dependencies:
+      tslib: 2.9.1
 
   '@isaacs/nonrecursive-glob-match@1.1.9': {}
 
@@ -1238,6 +1268,10 @@ snapshots:
   commander@15.1.0: {}
 
   detect-libc@2.1.2: {}
+
+  emnapi@1.11.3(node-addon-api@8.9.2):
+    optionalDependencies:
+      node-addon-api: 8.9.2
 
   end-of-stream@1.4.5:
     dependencies:
@@ -1493,6 +1527,8 @@ snapshots:
       picomatch: 4.0.7
 
   tinyrainbow@3.2.1: {}
+
+  tslib@2.9.1: {}
 
   typescript@7.1.2:
     optionalDependencies:

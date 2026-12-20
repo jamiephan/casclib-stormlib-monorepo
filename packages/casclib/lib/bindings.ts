@@ -8,10 +8,51 @@
  * Most consumers should use the high-level `Storage` / `File` classes from
  * the package entry point instead.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-export const native = require('node-gyp-build')(path.join(__dirname, '..'));
+/** Which build of the addon was loaded: a native `.node` prebuild/compile, or the WebAssembly fallback. */
+export type Runtime = 'native' | 'wasm';
+
+/**
+ * Loads the native addon through node-gyp-build, falling back to the
+ * WebAssembly build (`prebuilds/wasm32/casclib.js`, Emscripten + emnapi) when
+ * no native build matches this platform. `CASCLIB_FORCE_WASM=1` skips the
+ * native attempt. The wasm build has no network layer: online storage throws
+ * `ERROR_NOT_SUPPORTED`.
+ */
+function loadAddon(): { binding: any; runtime: Runtime } {
+  const root = path.join(__dirname, '..');
+  let nativeError: unknown;
+  if (!process.env.CASCLIB_FORCE_WASM) {
+    try {
+      return { binding: require('node-gyp-build')(root), runtime: 'native' };
+    } catch (err) {
+      nativeError = err;
+    }
+  }
+  const wasmEntry = path.join(root, 'prebuilds', 'wasm32', 'casclib.js');
+  if (nativeError && !fs.existsSync(wasmEntry)) throw nativeError;
+  try {
+    // The Emscripten factory is an async function, but the module is built
+    // with WASM_ASYNC_COMPILATION=0, so it finishes initialising before the
+    // factory's first await. Read the module object we pass in rather than
+    // awaiting, to keep this require() synchronous.
+    let ready = false;
+    const instance: any = { onRuntimeInitialized: () => { ready = true; } };
+    require(wasmEntry)(instance).catch(() => { /* reported below via !ready */ });
+    if (!ready) throw new Error('wasm module did not initialise synchronously');
+    const { getDefaultContext } = require('@emnapi/runtime');
+    return { binding: instance.emnapiInit({ context: getDefaultContext(), filename: wasmEntry }), runtime: 'wasm' };
+  } catch (err) {
+    throw nativeError ? new Error(`casclib: no usable native or wasm build (wasm: ${String(err)})`, { cause: nativeError }) : err;
+  }
+}
+
+const loaded = loadAddon();
+export const native = loaded.binding;
+/** Which build of the addon is in use (`'wasm'` only when no native build could be loaded, or `CASCLIB_FORCE_WASM` is set). */
+export const runtime: Runtime = loaded.runtime;
 
 // Storage info classes
 export enum CascStorageInfoClass {

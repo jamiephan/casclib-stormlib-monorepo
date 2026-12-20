@@ -109,6 +109,18 @@ Prebuilt binaries are included for Windows, macOS, and Linux (glibc and musl/Alp
 
 pnpm 10+ and Bun don't run dependency install scripts by default. If a source build is needed, allow it with `pnpm approve-builds` (pnpm) or by adding `@jamiephan/casclib` to `trustedDependencies` (Bun).
 
+### WebAssembly fallback (experimental)
+
+When no native build can be loaded (no matching prebuild and no compiler), the package falls back to a WebAssembly build of the same addon (`prebuilds/wasm32/casclib.{js,wasm}`, built with Emscripten + [emnapi](https://github.com/toyobayashi/emnapi)). It runs in Node.js only, with the same API, and reads and writes the host filesystem directly. Expect it to be somewhat slower than native. Async methods run on worker threads. Set `CASCLIB_FORCE_WASM=1` to force it, and check which one is in use with:
+
+```ts
+import { runtime } from '@jamiephan/casclib';
+console.log(runtime); // 'native' or 'wasm'
+```
+
+The wasm build has no network layer: `Storage.openOnline`, `openOnlineAsync` and `openEx(…, { online: true })` throw a `CascError` with `codeName` `ERROR_NOT_SUPPORTED`. Local storages work.
+
+
 ## Architecture
 
 This package provides two layers of API:

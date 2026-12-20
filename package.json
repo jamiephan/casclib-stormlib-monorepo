@@ -15,7 +15,9 @@
     "test": "pnpm -r --stream test",
     "clean": "pnpm -r --stream clean",
     "rebuild": "pnpm -r --stream run rebuild",
-    "test:coverage": "pnpm -r --stream test:coverage"
+    "build:wasm": "pnpm -r --stream build:wasm",
+    "test:coverage": "pnpm -r --stream test:coverage",
+    "test:wasm": "pnpm -r --stream test:wasm"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
