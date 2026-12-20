@@ -164,7 +164,10 @@ Napi::Object MpqArchive::NewInstance(Napi::Env env, HANDLE hMpq, ArchiveLock loc
   archive->hMpq = hMpq;
   archive->isOpen = true;
   archive->lock = std::move(lock);
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 Napi::Object MpqArchive::NewBorrowed(Napi::Env env, HANDLE hMpq, ArchiveLock lock,
@@ -178,7 +181,10 @@ Napi::Object MpqArchive::NewBorrowed(Napi::Env env, HANDLE hMpq, ArchiveLock loc
   archive->lock = std::move(lock);
   archive->sourceFile = file;
   archive->sourceFileRef = Napi::Persistent(fileObj);
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 bool MpqArchive::Usable() const {

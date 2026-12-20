@@ -104,6 +104,7 @@ The two `cli.ts` files deliberately share their core (errors, `Output`, `--mask`
 
 ## C++ binding conventions
 
+- Returning an object from an `EscapableHandleScope`: `return scope.Escape(obj).As<Napi::Object>();`, never `.ToObject()`. `ToObject()` creates a new handle inside the scope that is about to close. V8 tolerates that dangling handle, but emnapi (wasm) frees it and the method returns `undefined`.
 - `NAPI_DISABLE_CPP_EXCEPTIONS` is set. Library failures must be thrown via `ThrowCascError(env, msg)` / `ThrowStormError(env, msg)` (defined in `src/errors.cpp` — appends the error suffix and sets `code`/`codeName` props); plain `Napi::TypeError` for argument validation. Do not use C++ `throw`.
 - `src/native_handle.h` (one per package) is the shared plumbing for wrapped handles:
   - Every method starts with `if (!RequireUsable(env, isOpen && h, pendingOps, "File")) return env.Null();` — throws "X is not open" or "X has a pending async operation". `Close()`/open methods use `RequireIdle`.

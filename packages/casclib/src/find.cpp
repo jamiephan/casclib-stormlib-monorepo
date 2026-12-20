@@ -43,7 +43,10 @@ Napi::Object CascFind::Start(Napi::Env env, HANDLE hStorage, const char* mask, c
     find->hFind = hFind;
     find->first = Napi::Persistent(FindDataToObject(env, data));
   }
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 CascFind::CascFind(const Napi::CallbackInfo& info)
