@@ -8,7 +8,8 @@
 // Module.FS) in place of NODERAWFS. It keeps pthreads (node-addon-api has no
 // AsyncWorker without them), so the page must be cross-origin isolated
 // (COOP: same-origin + COEP: require-corp) for SharedArrayBuffer. Same objects
-// as the Node build; only the link differs. Only the raw binding is usable
+// as the Node build; only the link differs. WORKERFS is linked too, for
+// mounting picked files without copying them. Only the raw binding is usable
 // there; the lib/ wrapper classes need Node. See examples/wasm/web/.
 //
 // --docker re-runs this script inside EMSDK_IMAGE (repo mounted at /src), so no
@@ -270,6 +271,9 @@ try {
     `--js-library=${path.join(emnapiDir, 'dist', 'library_napi.js')}`,
     ...sflags,
     threads ? '-lemnapi-mt' : '-lemnapi-basic',
+    // WORKERFS: mount File/Blob objects (e.g. a picked game folder) without
+    // copying them; reads slice the blob on demand. Only usable in a Worker.
+    ...(web ? ['-lworkerfs.js'] : []),
     '-o', path.join(outDir, `${target.name}.js`),
   ]);
 

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CascLib in the browser (WebAssembly)</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 1rem; margin-block: 1rem; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 0; }
+  #status { font-family: ui-monospace, monospace; }
+  .error { color: #d33; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #8883; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: #8882; }
+  #list { max-height: 360px; overflow: auto; }
+  pre { max-height: 320px; overflow: auto; background: #8881; padding: .75rem; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+  .hint { opacity: .75; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>CascLib in the browser</h1>
+<p>Reads a locally installed Blizzard game (World of Warcraft, Diablo, Overwatch, StarCraft II,
+Heroes of the Storm, …) with the WebAssembly build of <code>@jamiephan/casclib</code>.
+Nothing is uploaded or copied: the browser gives the page read access to the folder, and
+CascLib reads only the bytes it needs. <a href="/">StormLib (MPQ) demo</a></p>
+<p id="status">Starting the casclib worker…</p>
+
+<section>
+  <h2>1. Choose the game folder</h2>
+  <p>
+    <button id="pick" disabled>Choose game folder…</button>
+    <span id="fallback" hidden>Folder: <input type="file" id="dirInput" webkitdirectory></span>
+  </p>
+  <p class="hint">Pick the install folder itself (the one with <code>.build.info</code>), e.g.
+    <code>C:\Program Files (x86)\Heroes of the Storm</code>.</p>
+</section>
+
+<section>
+  <h2>2. Files</h2>
+  <p><input id="mask" type="search" value="*.txt" placeholder="CASC mask, e.g. *.xml" disabled>
+     <button id="search" disabled>Search</button> <span id="count"></span></p>
+  <div id="list"></div>
+</section>
+
+<section>
+  <h2>3. File preview</h2>
+  <p id="previewName">Click a file above.</p>
+  <button id="download" disabled>Download this file</button>
+  <pre id="preview"></pre>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const status = (text, isError = false) => { $('status').textContent = text; $('status').className = isError ? 'error' : ''; };
+const LIMIT = 1000;   // rows shown per search
+let current;          // { name, bytes } of the previewed file
+
+// ---- worker RPC -----------------------------------------------------------
+
+const worker = new Worker('casclib-worker.js');
+const calls = new Map();
+let nextId = 0;
+worker.onmessage = ({ data }) => {
+  const { resolve, reject } = calls.get(data.id);
+  calls.delete(data.id);
+  if (data.error) reject(Object.assign(new Error(data.error.message), { codeName: data.error.codeName }));
+  else resolve(data.result);
+};
+worker.onerror = (e) => status(`Worker failed: ${e.message} (${e.filename}:${e.lineno})`, true);
+const call = (type, args = {}) => new Promise((resolve, reject) => {
+  const id = nextId++;
+  calls.set(id, { resolve, reject });
+  worker.postMessage({ id, type, ...args });
+});
+
+// ---- 1. choose the folder ---------------------------------------------------
+
+// File System Access API (Chrome, Edge, Opera): a real folder dialog that asks
+// for read-only permission. Elsewhere, fall back to
+// <input webkitdirectory>, which gives the same File objects.
+const hasPicker = 'showDirectoryPicker' in window;
+
+async function filesFromHandle(dir, prefix = '', out = []) {
+  for await (const entry of dir.values()) {
+    const path = prefix + entry.name;
+    if (entry.kind === 'directory') await filesFromHandle(entry, `${path}/`, out);
+    else out.push({ path, file: await entry.getFile() });   // a File is a lazy reference, nothing is read yet
+  }
+  return out;
+}
+
+async function openFolder(name, files) {
+  if (!files.some((f) => f.path === '.build.info')) {
+    throw new Error(`"${name}" has no .build.info: pick the game's install folder itself`);
+  }
+  const bytes = files.reduce((n, f) => n + f.file.size, 0);
+  status(`Opening ${name} (${files.length} files, ${(bytes / 2 ** 30).toFixed(1)} GiB)…`);
+  const info = await call('open', { files });
+  status(`Opened ${name}: ${info.codeName} build ${info.buildNumber}, ${info.fileCount.toLocaleString()} files, in ${(info.ms / 1000).toFixed(1)} s.`);
+  for (const id of ['mask', 'search']) $(id).disabled = false;
+  await search();
+}
+
+async function pickWithApi() {
+  const dir = await showDirectoryPicker({ mode: 'read' });
+  await openFolder(dir.name, await filesFromHandle(dir));
+}
+
+function pickWithInput(fileList) {
+  const all = [...fileList];
+  if (!all.length) return;
+  // webkitRelativePath is "<picked folder>/<path inside>"; drop the first part.
+  const root = all[0].webkitRelativePath.split('/')[0];
+  return openFolder(root, all.map((file) => ({ path: file.webkitRelativePath.slice(root.length + 1), file })));
+}
+
+// ---- 2. list / 3. preview ---------------------------------------------------
+
+async function search() {
+  const { files, total } = await call('list', { mask: $('mask').value.trim() || '*', limit: LIMIT });
+  $('count').textContent = total > files.length ? `${total.toLocaleString()} matches, showing the first ${files.length}` : `${total.toLocaleString()} matches`;
+  $('list').innerHTML = `<table><thead><tr><th>Name</th><th class="num">Size</th></tr></thead><tbody>${
+    files.map((f) => `<tr data-name="${escapeHtml(f.name)}"><td>${escapeHtml(f.name)}${f.available ? '' : ' (not installed)'}</td>` +
+      `<td class="num">${f.size.toLocaleString()}</td></tr>`).join('')}</tbody></table>`;
+}
+
+async function preview(name) {
+  const t0 = performance.now();
+  const bytes = new Uint8Array((await call('read', { name })).bytes);
+  current = { name, bytes };
+  $('previewName').textContent = `${name}: ${bytes.length.toLocaleString()} bytes, read in ${(performance.now() - t0).toFixed(0)} ms`;
+  $('download').disabled = false;
+  $('preview').textContent = looksLikeText(bytes) ? new TextDecoder().decode(bytes.subarray(0, 64 * 1024)) : hexDump(bytes.subarray(0, 1024));
+}
+
+// ---- helpers ----------------------------------------------------------------
+
+function looksLikeText(bytes) {
+  const n = Math.min(bytes.length, 4096);
+  for (let i = 0; i < n; i++) { const b = bytes[i]; if (b === 0 || b < 9 || (b > 13 && b < 32)) return false; }
+  return true;
+}
+function hexDump(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 16) {
+    const row = bytes.subarray(i, i + 16);
+    s += i.toString(16).padStart(6, '0') + '  ' + [...row].map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(48) +
+      '  ' + [...row].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') + '\n';
+  }
+  return s;
+}
+function escapeHtml(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function save(name, bytes) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([bytes])), download: name.split(/[\\/]/).pop() });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+const guard = (fn) => async (...a) => {
+  try { await fn(...a); } catch (err) {
+    if (err.name === 'AbortError') return;   // the user closed the folder dialog
+    console.error(err);
+    status(`Error: ${err.message}${err.codeName ? ` (${err.codeName})` : ''}`, true);
+  }
+};
+
+// ---- wiring -----------------------------------------------------------------
+
+$('pick').addEventListener('click', guard(pickWithApi));
+$('dirInput').addEventListener('change', guard((e) => pickWithInput(e.target.files)));
+$('search').addEventListener('click', guard(search));
+$('mask').addEventListener('keydown', (e) => e.key === 'Enter' && guard(search)());
+$('list').addEventListener('click', guard(async (e) => {
+  const row = e.target.closest('tr[data-name]');
+  if (row) await preview(row.dataset.name);
+}));
+$('download').addEventListener('click', () => current && save(current.name, current.bytes));
+
+guard(async () => {
+  if (!crossOriginIsolated) throw new Error('page is not cross-origin isolated; serve it with COOP/COEP headers (see serve.mjs)');
+  await call('ping');   // the worker has loaded casclib.wasm
+  status('Ready. Choose a game folder.');
+  if (hasPicker) {
+    $('pick').disabled = false;
+  } else {
+    $('pick').hidden = true;
+    $('fallback').hidden = false;
+  }
+})();
+</script>
+</body>
+</html>

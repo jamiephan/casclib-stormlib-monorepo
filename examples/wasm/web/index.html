@@ -25,7 +25,7 @@
 <h1>StormLib in the browser</h1>
 <p>Reads and writes MPQ archives entirely in the page with the WebAssembly build of
 <code>@jamiephan/stormlib</code>. Files never leave your machine: they are copied into
-the module's in-memory filesystem.</p>
+the module's in-memory filesystem. <a href="casclib.html">CascLib (installed games) demo</a></p>
 <p id="status">Loading stormlib.wasm…</p>
 
 <section>
@@ -55,25 +55,8 @@ the module's in-memory filesystem.</p>
   <p id="createResult"></p>
 </section>
 
-<!-- The binding returns Node Buffers, so emnapi needs a global Buffer, defined
-     before emnapi.js loads. This minimal Uint8Array subclass is all it uses; for
-     the full Node API, use the `buffer` npm package instead. -->
-<script>
-globalThis.Buffer ??= class Buffer extends Uint8Array {
-  static from(src, offset, length) {
-    if (src instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && src instanceof SharedArrayBuffer)) {
-      return new Buffer(src, offset, length);                     // a view, like Node
-    }
-    const bytes = typeof src === 'string' ? new TextEncoder().encode(src) : src;
-    const buf = new Buffer(bytes.length);
-    buf.set(bytes);
-    return buf;
-  }
-  static alloc(size) { return new Buffer(size); }
-  static isBuffer(value) { return value instanceof Buffer; }
-  toString() { return new TextDecoder().decode(this.slice()); }   // slice: TextDecoder rejects shared memory
-};
-</script>
+<!-- The binding returns Node Buffers: emnapi needs a global Buffer before emnapi.js loads. -->
+<script src="buffer-shim.js"></script>
 <!-- emnapi's JS runtime (global `emnapi`), then the Emscripten loader (global `stormlibWasm`).
      The loader fetches stormlib.wasm from the same folder. -->
 <script src="emnapi.js"></script>
