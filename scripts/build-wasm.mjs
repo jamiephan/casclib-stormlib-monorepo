@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 // Builds a package's N-API addon to WebAssembly with Emscripten + emnapi.
 //
-//   node scripts/build-wasm.mjs packages/stormlib [--no-threads] [--debug] [--docker]
+//   node scripts/build-wasm.mjs packages/stormlib [--no-threads] [--web] [--debug] [--docker]
+//
+// --web builds for browsers instead, into <pkg>/prebuilds/wasm32-web/: async
+// compilation and an in-memory filesystem (Emscripten MEMFS, exported as
+// Module.FS) in place of NODERAWFS. It keeps pthreads (node-addon-api has no
+// AsyncWorker without them), so the page must be cross-origin isolated
+// (COOP: same-origin + COEP: require-corp) for SharedArrayBuffer. Same objects
+// as the Node build; only the link differs. Only the raw binding is usable
+// there; the lib/ wrapper classes need Node. See examples/wasm/web/.
 //
 // --docker re-runs this script inside EMSDK_IMAGE (repo mounted at /src), so no
 // local emsdk is needed. Keep EMSDK_IMAGE in step with the wasm job in
@@ -30,6 +38,7 @@ const EMSDK_IMAGE =
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
 const pkgDir = path.resolve(args.find((a) => !a.startsWith('--')) ?? '.');
+const web = args.includes('--web');
 const threads = !args.includes('--no-threads');
 const debug = args.includes('--debug');
 
@@ -182,7 +191,7 @@ const target = resolveTarget(readGyp(path.join(pkgDir, 'binding.gyp')));
 const emnapiDir = path.dirname(require.resolve('emnapi/package.json'));
 const emnapiConfig = require('emnapi').requiredConfig.emscripten.settings;
 const objDir = path.join(pkgDir, 'build', 'wasm32', threads ? 'mt' : 'st');
-const outDir = path.join(pkgDir, 'prebuilds', 'wasm32');
+const outDir = path.join(pkgDir, 'prebuilds', web ? 'wasm32-web' : 'wasm32');
 
 const common = [
   debug ? '-O0' : '-O3',
@@ -221,20 +230,35 @@ try {
   });
 
   fs.mkdirSync(outDir, { recursive: true });
-  const settings = {
-    ...emnapiConfig,
+  const nodeSettings = {
     // The binding is require()d synchronously, so the module must be ready when
     // the factory returns: compile synchronously and don't wait on a worker pool
     // (emnapi's pthread pool spawns workers lazily on first async work).
     WASM_ASYNC_COMPILATION: '0',
-    MODULARIZE: '1',
-    EXPORT_NAME: `${target.name}Wasm`,
     ENVIRONMENT: threads ? 'node,worker' : 'node',
     NODERAWFS: '1',
+  };
+  const webSettings = {
+    // The page awaits the factory, so the default async compilation is fine
+    // (browsers refuse large synchronous compiles on the main thread).
+    ENVIRONMENT: 'web,worker',
+    FORCE_FILESYSTEM: '1',
+    EXPORTED_RUNTIME_METHODS: [...emnapiConfig.EXPORTED_RUNTIME_METHODS, 'FS'],
+  };
+  const settings = {
+    ...emnapiConfig,
+    ...(web ? webSettings : nodeSettings),
+    MODULARIZE: '1',
+    EXPORT_NAME: `${target.name}Wasm`,
     ALLOW_MEMORY_GROWTH: '1',
     MAXIMUM_MEMORY: '4GB',
     STACK_SIZE: '2MB',
-    ...(threads ? { DEFAULT_PTHREAD_STACK_SIZE: '2MB', PTHREAD_POOL_SIZE: '0' } : {}),
+    // Node: spawn workers lazily so require() isn't held up. Browser: a Worker
+    // can't start while the main thread is blocked, and emnapi's async pool
+    // waits on the main thread for its threads to start, so pre-spawn them
+    // (the factory's promise resolves once they are loaded). 4 = emnapi's
+    // default async work pool size.
+    ...(threads ? { DEFAULT_PTHREAD_STACK_SIZE: '2MB', PTHREAD_POOL_SIZE: web ? '4' : '0' } : {}),
   };
   const sflags = Object.entries(settings).map(([k, v]) =>
     `-s${k}=${Array.isArray(v) ? v.join(',') : v}`);

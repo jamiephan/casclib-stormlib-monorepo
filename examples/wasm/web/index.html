@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StormLib in the browser (WebAssembly)</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }
+  section { border: 1px solid #8884; border-radius: 8px; padding: 1rem; margin-block: 1rem; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 0; }
+  #status { font-family: ui-monospace, monospace; }
+  .error { color: #d33; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #8883; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: #8882; }
+  #list { max-height: 360px; overflow: auto; }
+  pre { max-height: 320px; overflow: auto; background: #8881; padding: .75rem; border-radius: 6px; white-space: pre-wrap; word-break: break-all; }
+  #drop { border: 2px dashed #8886; border-radius: 8px; padding: 1rem; text-align: center; }
+  #drop.over { background: #8882; }
+</style>
+</head>
+<body>
+<h1>StormLib in the browser</h1>
+<p>Reads and writes MPQ archives entirely in the page with the WebAssembly build of
+<code>@jamiephan/stormlib</code>. Files never leave your machine: they are copied into
+the module's in-memory filesystem.</p>
+<p id="status">Loading stormlib.wasm…</p>
+
+<section>
+  <h2>1. Open an archive</h2>
+  <div id="drop">
+    Drop an <code>.mpq</code> / <code>.SC2Map</code> / <code>.stormmap</code> here, or
+    <input type="file" id="pick">
+    or <button id="sample">load the sample map</button>
+  </div>
+  <p><input id="filter" type="search" placeholder="Filter, e.g. *.xml" disabled>
+     <span id="count"></span></p>
+  <div id="list"></div>
+</section>
+
+<section>
+  <h2>2. File preview</h2>
+  <p id="previewName">Click a file above.</p>
+  <button id="download" disabled>Download this file</button>
+  <pre id="preview"></pre>
+</section>
+
+<section>
+  <h2>3. Create a new archive</h2>
+  <p>Pick any files; they are compressed into a new MPQ that you can download.</p>
+  <input type="file" id="addFiles" multiple>
+  <button id="create" disabled>Create MPQ and download</button>
+  <p id="createResult"></p>
+</section>
+
+<!-- The binding returns Node Buffers, so emnapi needs a global Buffer, defined
+     before emnapi.js loads. This minimal Uint8Array subclass is all it uses; for
+     the full Node API, use the `buffer` npm package instead. -->
+<script>
+globalThis.Buffer ??= class Buffer extends Uint8Array {
+  static from(src, offset, length) {
+    if (src instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && src instanceof SharedArrayBuffer)) {
+      return new Buffer(src, offset, length);                     // a view, like Node
+    }
+    const bytes = typeof src === 'string' ? new TextEncoder().encode(src) : src;
+    const buf = new Buffer(bytes.length);
+    buf.set(bytes);
+    return buf;
+  }
+  static alloc(size) { return new Buffer(size); }
+  static isBuffer(value) { return value instanceof Buffer; }
+  toString() { return new TextDecoder().decode(this.slice()); }   // slice: TextDecoder rejects shared memory
+};
+</script>
+<!-- emnapi's JS runtime (global `emnapi`), then the Emscripten loader (global `stormlibWasm`).
+     The loader fetches stormlib.wasm from the same folder. -->
+<script src="emnapi.js"></script>
+<script src="stormlib.js"></script>
+<script>
+// StormLib flags used here (from StormLib.h / @jamiephan/stormlib constants).
+const MPQ_OPEN_READ_ONLY = 0x00000100;
+const MPQ_CREATE_LISTFILE = 0x00100000;
+const MPQ_CREATE_ATTRIBUTES = 0x00200000;
+
+const $ = (id) => document.getElementById(id);
+const status = (text, isError = false) => { $('status').textContent = text; $('status').className = isError ? 'error' : ''; };
+
+let Module;    // Emscripten module: Module.FS is the in-memory filesystem
+let storm;     // the raw N-API binding: { Archive, File, STORMLIB_VERSION_STRING, ... }
+let archive;   // the currently open storm.Archive
+let entries = [];
+let current;   // { name, bytes } of the previewed file
+
+async function init() {
+  if (!crossOriginIsolated) {
+    throw new Error('page is not cross-origin isolated; serve it with COOP/COEP headers (see serve.mjs)');
+  }
+  // The factory compiles stormlib.wasm and resolves once the runtime is ready.
+  Module = await stormlibWasm();
+  storm = Module.emnapiInit({ context: emnapi.getDefaultContext() });
+  Module.FS.mkdir('/work');
+  status(`Ready. StormLib ${storm.STORMLIB_VERSION_STRING}, WebAssembly, ${navigator.hardwareConcurrency} threads available.`);
+  $('create').disabled = false;
+}
+
+// ---- 1. open --------------------------------------------------------------
+
+async function openArchive(name, bytes) {
+  if (archive) { archive.SFileCloseArchive(); archive = undefined; }
+  const path = `/work/${name.replace(/[^\w.-]/g, '_')}`;
+  Module.FS.writeFile(path, bytes);           // copy into MEMFS
+
+  const t0 = performance.now();
+  archive = new storm.Archive();
+  await archive.openAsync(path, MPQ_OPEN_READ_ONLY);   // runs on a pthread worker
+  entries = archive.SFileFindFirstFile('*') ?? [];
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  status(`Opened ${name} (${(bytes.length / 1024).toFixed(0)} KiB) in ${(performance.now() - t0).toFixed(0)} ms: ${entries.length} files.`);
+  $('filter').disabled = false;
+  renderList();
+}
+
+function wildcard(mask) {
+  const re = mask.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${re}$`, 'i');
+}
+
+function renderList() {
+  const mask = $('filter').value.trim();
+  const re = mask ? wildcard(mask.includes('*') || mask.includes('?') ? mask : `*${mask}*`) : null;
+  const shown = re ? entries.filter((e) => re.test(e.name)) : entries;
+  $('count').textContent = `${shown.length} of ${entries.length} files`;
+  const rows = shown.slice(0, 2000).map((e) =>
+    `<tr data-i="${entries.indexOf(e)}"><td>${escapeHtml(e.name)}</td>` +
+    `<td class="num">${e.fileSize.toLocaleString()}</td><td class="num">${e.compSize.toLocaleString()}</td></tr>`).join('');
+  $('list').innerHTML = `<table><thead><tr><th>Name</th><th class="num">Size</th><th class="num">Packed</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function preview(entry) {
+  const file = archive.SFileOpenFileEx(entry.name, 0);
+  try {
+    const bytes = new Uint8Array(await file.readAllAsync());   // read on a worker thread
+    current = { name: entry.name, bytes };
+    $('previewName').textContent = `${entry.name}: ${bytes.length.toLocaleString()} bytes`;
+    $('download').disabled = false;
+    $('preview').textContent = looksLikeText(bytes)
+      ? new TextDecoder().decode(bytes.subarray(0, 64 * 1024))
+      : hexDump(bytes.subarray(0, 1024));
+  } finally {
+    file.SFileCloseFile();
+  }
+}
+
+// ---- 3. create ------------------------------------------------------------
+
+async function createArchive(files) {
+  const out = '/work/new.mpq';
+  try { Module.FS.unlink(out); } catch { /* not there yet */ }
+  const created = new storm.Archive();
+  created.SFileCreateArchive(out, Math.max(16, files.length + 4), MPQ_CREATE_LISTFILE | MPQ_CREATE_ATTRIBUTES);
+  for (const f of files) {
+    const src = `/work/add_${f.name.replace(/[^\w.-]/g, '_')}`;
+    Module.FS.writeFile(src, new Uint8Array(await f.arrayBuffer()));
+    created.SFileAddFile(src, f.name);     // compressed (zlib) by default
+    Module.FS.unlink(src);
+  }
+  created.SFileCloseArchive();             // writes the hash/block tables
+  const bytes = Module.FS.readFile(out);
+  save('new.mpq', bytes);
+  const total = files.reduce((n, f) => n + f.size, 0);
+  $('createResult').textContent = `new.mpq: ${files.length} files, ${total.toLocaleString()} → ${bytes.length.toLocaleString()} bytes.`;
+}
+
+// ---- helpers --------------------------------------------------------------
+
+function looksLikeText(bytes) {
+  const n = Math.min(bytes.length, 4096);
+  for (let i = 0; i < n; i++) { const b = bytes[i]; if (b === 0 || (b < 9) || (b > 13 && b < 32)) return false; }
+  return true;
+}
+function hexDump(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 16) {
+    const row = bytes.subarray(i, i + 16);
+    s += i.toString(16).padStart(6, '0') + '  ' + [...row].map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(48) +
+      '  ' + [...row].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') + '\n';
+  }
+  return s;
+}
+function escapeHtml(s) { return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function save(name, bytes) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([bytes])), download: name.split('\\').pop() });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+}
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (err) { console.error(err); status(`Error: ${err.message}${err.codeName ? ` (${err.codeName})` : ''}`, true); } };
+
+// ---- wiring ---------------------------------------------------------------
+
+const openFile = guard(async (file) => openArchive(file.name, new Uint8Array(await file.arrayBuffer())));
+const openSample = guard(async () => {
+  const res = await fetch('sample.stormmap');
+  if (!res.ok) throw new Error(`sample: HTTP ${res.status}`);
+  await openArchive('AlteracPass.stormmap', new Uint8Array(await res.arrayBuffer()));
+});
+
+$('pick').addEventListener('change', (e) => e.target.files[0] && openFile(e.target.files[0]));
+$('sample').addEventListener('click', openSample);
+$('filter').addEventListener('input', renderList);
+$('list').addEventListener('click', guard(async (e) => {
+  const row = e.target.closest('tr[data-i]');
+  if (row) await preview(entries[Number(row.dataset.i)]);
+}));
+$('download').addEventListener('click', () => current && save(current.name, current.bytes));
+$('create').addEventListener('click', guard(async () => {
+  const files = [...$('addFiles').files];
+  if (!files.length) throw new Error('pick some files first');
+  await createArchive(files);
+}));
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); e.dataTransfer.files[0] && openFile(e.dataTransfer.files[0]); });
+
+guard(async () => {
+  await init();
+  // ?sample opens the bundled map straight away (handy for a quick check).
+  if (new URLSearchParams(location.search).has('sample')) {
+    await openSample();
+    const first = entries.find((e) => e.name.endsWith('.txt') || e.name.endsWith('.xml'));
+    if (first) await preview(first);
+  }
+})();
+</script>
+</body>
+</html>
