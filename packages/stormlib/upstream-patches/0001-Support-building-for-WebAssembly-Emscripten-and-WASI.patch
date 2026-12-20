@@ -1,0 +1,77 @@
+From 6fe3e3ed0d9813dce83fde7ee54eb809ce014d1a Mon Sep 17 00:00:00 2001
+From: Jamie Phan <9488815+jamiephan@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:30:43 +0800
+Subject: [PATCH] Support building for WebAssembly (Emscripten and WASI)
+
+- CMake: default STORM_USE_BUNDLED_LIBRARIES to ON for Emscripten and
+  WASI, whose sysroots have no zlib/bzip2 for find_package() to find.
+- CMake: on WASI, compile with _WASI_EMULATED_SIGNAL and link
+  wasi-emulated-signal. LibTomCrypt's crypt_argchk() calls
+  raise(SIGABRT), and WASI has no signals otherwise.
+- StormPort.h: define O_LARGEFILE as 0 where the C library has no such
+  flag (WASI: off_t is always 64-bit). Only applies when O_LARGEFILE is
+  not already defined, so existing platforms are unchanged.
+
+Tested with Emscripten 7.0.5 and wasi-sdk 35 (wasm32-wasip1 and
+wasm32-wasip2): the library builds with default options, and a test
+program run under Node.js WASI creates an MPQ, round-trips files with
+zlib, bzip2, LZMA and PKWARE compression, and lists an existing archive.
+---
+ CMakeLists.txt  | 15 ++++++++++++++-
+ src/StormPort.h |  5 +++++
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9ef9ebb..2299dfc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -20,9 +20,15 @@ include(GNUInstallDirs)
+ 
+ option(BUILD_SHARED_LIBS "Compile shared libraries" OFF)
+ option(STORM_SKIP_INSTALL "Skip installing files" OFF)
++# The Emscripten and WASI sysroots have no zlib/bzip2 to find
++if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
++    set(STORM_USE_BUNDLED_LIBRARIES_DEFAULT ON)
++else()
++    set(STORM_USE_BUNDLED_LIBRARIES_DEFAULT OFF)
++endif()
+ option(STORM_USE_BUNDLED_LIBRARIES
+     "Force use of bundled dependencies instead of system libraries."
+-    OFF
++    ${STORM_USE_BUNDLED_LIBRARIES_DEFAULT}
+ )
+ cmake_dependent_option(WITH_BUNDLED_LIBTOMMATH
+     "Bundle libtommath even when STORM_USE_BUNDLED_LIBRARIES is OFF."
+@@ -307,6 +313,13 @@ add_library(${LIBRARY_NAME})
+ 
+ target_compile_definitions(${LIBRARY_NAME} PRIVATE _7ZIP_ST BZ_STRICT_ANSI)
+ 
++# WASI has no signals. LibTomCrypt's argument check calls raise(SIGABRT),
++# and wasi-libc provides the minimal signal emulation needed for that.
++if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++    target_compile_definitions(${LIBRARY_NAME} PRIVATE _WASI_EMULATED_SIGNAL)
++    target_link_libraries(${LIBRARY_NAME} PRIVATE wasi-emulated-signal)
++endif()
++
+ set(STORMLIB_PACKAGE_DEPENDENCIES "")
+ set(STORMLIB_PKG_CONFIG_DEPENDENCIES "")
+ 
+diff --git a/src/StormPort.h b/src/StormPort.h
+index 31be49a..888b47c 100644
+--- a/src/StormPort.h
++++ b/src/StormPort.h
+@@ -400,6 +400,11 @@
+   #endif
+ #endif
+ 
++// Platforms where off_t is always 64-bit have no O_LARGEFILE (e.g. WASI)
++#if !defined(STORMLIB_WINDOWS) && !defined(O_LARGEFILE)
++  #define O_LARGEFILE 0
++#endif
++
+ // Platform-specific error codes for non-Windows platforms
+ #ifndef ERROR_SUCCESS
+   #define ERROR_SUCCESS                  0
+-- 
+2.56.1.windows.2
+

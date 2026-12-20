@@ -1,0 +1,166 @@
+From 4fa2126960616682d13b0cac1fa6a653edfa71cc Mon Sep 17 00:00:00 2001
+From: Jamie Phan <9488815+jamiephan@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:31:45 +0800
+Subject: [PATCH 1/2] Support building for WASI (wasi-sdk)
+
+- CascPort.h: add CASCLIB_NO_SOCKETS, defined automatically for WASI
+  preview 1 (wasm32-wasip1), which has no <netdb.h> and no socket().
+  It can also be defined by the user to build without network support.
+  The socket headers are then not included.
+- Sockets.cpp: with CASCLIB_NO_SOCKETS, sockets_connect() fails with
+  ERROR_NOT_SUPPORTED, so online storages cannot be opened. Local
+  storages are unaffected.
+- CascPort.h: include <sys/mman.h> on WASI only when mmap emulation is
+  enabled (_WASI_EMULATED_MMAN), so programs that include CascLib.h do
+  not need the emulation flags themselves.
+- CascPort.h: define O_LARGEFILE as 0 where the C library has no such
+  flag (WASI: off_t is always 64-bit). Only applies when O_LARGEFILE is
+  not already defined, so existing platforms are unchanged.
+- CMake: on WASI, compile with _WASI_EMULATED_MMAN and link
+  wasi-emulated-mman (used by the mapped file stream in FileStream.cpp),
+  and build the static library by default, since wasi-sdk has no usable
+  shared libraries.
+
+Emscripten already builds without changes.
+
+Tested with wasi-sdk 35 (wasm32-wasip1 and wasm32-wasip2) and
+Emscripten 7.0.5. A test program run under Node.js WASI (on Linux)
+opens a local Heroes of the Storm storage, finds the same 10,039 *.txt
+files as a native build, reads one with identical bytes, and gets
+ERROR_NOT_SUPPORTED from CascOpenOnlineStorage(). That run used a
+read-only mount of the storage, which also needs the read-only fix in
+the next patch.
+---
+ CMakeLists.txt         | 11 +++++++++++
+ src/CascPort.h         | 20 ++++++++++++++++++++
+ src/common/Sockets.cpp | 34 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 65 insertions(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9cd8dd0..6a41b1a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -90,6 +90,17 @@ if(WIN32)
+     list(APPEND PUBLIC_COMPILE_DEFINITIONS CASCLIB_DETECT_UNICODE_MISMATCHES)
+ endif()
+ 
++# WASI (wasi-sdk) has no real mmap(). wasi-libc emulates the read-only
++# private file mapping used by the mapped file stream in FileStream.cpp.
++if(CMAKE_SYSTEM_NAME STREQUAL "WASI")
++    add_definitions(-D_WASI_EMULATED_MMAN)
++    list(APPEND LINK_LIBS wasi-emulated-mman)
++
++    # wasi-sdk has no usable shared libraries: build the static one by default
++    set(CASC_BUILD_SHARED_LIB OFF CACHE BOOL "Compile dynamically linked library")
++    set(CASC_BUILD_STATIC_LIB ON CACHE BOOL "Build static linked library")
++endif()
++
+ option(CASC_BUILD_SHARED_LIB "Compile dynamically linked library" ON)
+ if(CASC_BUILD_SHARED_LIB)
+     message(STATUS "Build dynamically linked library")
+diff --git a/src/CascPort.h b/src/CascPort.h
+index 65ad3ff..b9cf794 100644
+--- a/src/CascPort.h
++++ b/src/CascPort.h
+@@ -115,14 +115,27 @@
+ 
+ #endif
+ 
++//-----------------------------------------------------------------------------
++// WASI preview 1 (wasm32-wasip1) has no sockets (no <netdb.h>, no socket()).
++// Build without online storage there. Can also be defined by the user
++// to build CascLib without network support on any non-Windows platform.
++
++#if defined(__wasip1__) && !defined(CASCLIB_NO_SOCKETS)
++  #define CASCLIB_NO_SOCKETS
++#endif
++
+ //-----------------------------------------------------------------------------
+ // Assumption: we are not on Windows nor Macintosh, so this must be linux *grin*
+ 
+ #if !defined(CASCLIB_PLATFORM_DEFINED)
+   #include <sys/types.h>
+   #include <sys/stat.h>
++#ifndef CASCLIB_NO_SOCKETS
+   #include <sys/socket.h>
++#endif
++#if !defined(__wasi__) || defined(_WASI_EMULATED_MMAN) // WASI: only with mmap emulation (see CMakeLists.txt)
+   #include <sys/mman.h>
++#endif
+   #include <fcntl.h>
+   #include <dirent.h>
+   #include <unistd.h>
+@@ -137,7 +150,9 @@
+   #include <assert.h>
+   #include <errno.h>
+   #include <pthread.h>
++#ifndef CASCLIB_NO_SOCKETS
+   #include <netdb.h>
++#endif
+ 
+   #define URL_SEP_CHAR              '/'
+   #define PATH_SEP_CHAR             '/'
+@@ -228,6 +243,11 @@
+   #define O_LARGEFILE 0
+ #endif
+ 
++// Platforms where off_t is always 64-bit have no O_LARGEFILE (e.g. WASI)
++#if !defined(CASCLIB_PLATFORM_WINDOWS) && !defined(O_LARGEFILE)
++  #define O_LARGEFILE 0
++#endif
++
+ // Platform-specific error codes for UNIX-based platforms
+ #if defined(CASCLIB_PLATFORM_MAC) || defined(CASCLIB_PLATFORM_LINUX)
+   #define ERROR_SUCCESS                 0
+diff --git a/src/common/Sockets.cpp b/src/common/Sockets.cpp
+index 9544663..f1755c9 100644
+--- a/src/common/Sockets.cpp
++++ b/src/common/Sockets.cpp
+@@ -17,6 +17,8 @@
+ #include <ws2tcpip.h>
+ #endif
+ 
++#ifndef CASCLIB_NO_SOCKETS
++
+ //-----------------------------------------------------------------------------
+ // Local variables
+ 
+@@ -505,3 +507,35 @@ void sockets_set_caching(bool caching)
+ {
+     SocketCache.SetCaching(caching);
+ }
++
++#else   // CASCLIB_NO_SOCKETS
++
++//-----------------------------------------------------------------------------
++// No network support (CASCLIB_NO_SOCKETS): online storages cannot be opened.
++// sockets_connect() never returns a socket, so the CASC_SOCKET methods
++// are never called; they only exist to satisfy the linker.
++
++char * CASC_SOCKET::ReadResponse(const char * /* request */, size_t /* request_length */, CASC_MIME_RESPONSE & /* MimeResponse */)
++{
++    SetCascError(ERROR_NOT_SUPPORTED);
++    return NULL;
++}
++
++DWORD CASC_SOCKET::AddRef()
++{
++    return 0;
++}
++
++void CASC_SOCKET::Release()
++{}
++
++PCASC_SOCKET sockets_connect(const char * /* hostName */, unsigned /* portNum */)
++{
++    SetCascError(ERROR_NOT_SUPPORTED);
++    return NULL;
++}
++
++void sockets_set_caching(bool /* caching */)
++{}
++
++#endif  // CASCLIB_NO_SOCKETS
+-- 
+2.56.1.windows.2
+
