@@ -41,6 +41,7 @@ jobs:
                 - 'pnpm-workspace.yaml'
                 - '.gitmodules'
                 - 'tsconfig.json'
+                - 'scripts/**'
                 - '.github/workflows/pr-test.yml'
                 - '.github/workflows/build-test.yml'
             stormlib:
