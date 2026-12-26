@@ -17,6 +17,7 @@
     "resolveJsonModule": true,
     "moduleResolution": "node16",
     "types": ["node"],
+    "paths": { "#addon": ["./types/addon.d.ts"] },
     "incremental": false
   }
 }

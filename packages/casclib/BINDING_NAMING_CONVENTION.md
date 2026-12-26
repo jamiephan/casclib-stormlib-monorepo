@@ -151,7 +151,8 @@ The wrapper collapses the 32/64-bit pairs to their 64-bit form and does not expo
 
 | File | Contents |
 |---|---|
-| `lib/bindings.ts` | Native loader (`node-gyp-build`) + raw binding interfaces |
+| `lib/addon.ts` | Native loader (`node-gyp-build`), imported as `#addon` |
+| `lib/bindings.ts` | Raw binding interfaces |
 | `lib/constants.ts` | CascLib constants re-exported from the native addon |
 | `lib/errors.ts` | `CascError`, `CascErrorCode`, native error translation |
 | `lib/storage.ts` | High-level `Storage` class (static factories, reads, enumeration, extraction) |

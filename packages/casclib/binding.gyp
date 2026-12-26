@@ -103,19 +103,6 @@
               ]
             }
           }
-        ],
-        [
-          # WebAssembly build (scripts/build-wasm.mjs, Emscripten + emnapi).
-          # Not used by native node-gyp. The build applies upstream-patches/*.patch
-          # first; CASCLIB_NO_SOCKETS (added by those patches) compiles
-          # Sockets.cpp as a stub, since its blocking BSD sockets can't work
-          # under Emscripten, so online storage fails with ERROR_NOT_SUPPORTED.
-          "OS=='emscripten'",
-          {
-            "defines": [
-              "CASCLIB_NO_SOCKETS"
-            ]
-          }
         ]
       ]
     }

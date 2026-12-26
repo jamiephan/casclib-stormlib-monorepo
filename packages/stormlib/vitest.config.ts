@@ -1,11 +1,11 @@
+import * as path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
-// `vitest run --mode wasm` runs the suite against the WebAssembly build
-// (prebuilds/wasm32, from `pnpm build:wasm`) instead of the native addon.
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
+  // In dist/, package.json `imports` resolves #addon; tests run lib/ directly.
+  resolve: { alias: { '#addon': path.join(import.meta.dirname, 'lib/addon.ts') } },
   test: {
     include: ['test/**/*.test.ts'],
-    env: mode === 'wasm' ? { STORMLIB_FORCE_WASM: '1' } : {},
     coverage: {
       provider: 'v8',
       include: ['lib/**/*.ts'],
@@ -14,4 +14,4 @@ export default defineConfig(({ mode }) => ({
       reporter: ['text', 'json-summary', 'lcov'],
     },
   },
-}));
+});

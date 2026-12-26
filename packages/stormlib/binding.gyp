@@ -132,19 +132,6 @@
               "MACOSX_DEPLOYMENT_TARGET": "10.15"
             }
           }
-        ],
-        [
-          # WebAssembly build (scripts/build-wasm.mjs, Emscripten + emnapi).
-          # Not used by native node-gyp. Same single-threaded LZMA and ANSI
-          # bzip2 settings as Linux; the bundled zlib/bzip2 are compiled in.
-          # The build applies upstream-patches/*.patch first.
-          "OS=='emscripten'",
-          {
-            "defines": [
-              "BZ_STRICT_ANSI",
-              "_7ZIP_ST"
-            ]
-          }
         ]
       ]
     }

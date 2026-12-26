@@ -1,14 +1,11 @@
-import { configDefaults, defineConfig } from 'vitest/config';
+import * as path from 'node:path';
+import { defineConfig } from 'vitest/config';
 
-// `vitest run --mode wasm` runs the suite against the WebAssembly build
-// (prebuilds/wasm32, from `pnpm build:wasm`) instead of the native addon.
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
+  // In dist/, package.json `imports` resolves #addon; tests run lib/ directly.
+  resolve: { alias: { '#addon': path.join(import.meta.dirname, 'lib/addon.ts') } },
   test: {
     include: ['test/**/*.test.ts'],
-    // The wasm build has no network layer, so the CDN suites cannot run there;
-    // test/wasm.test.ts checks that online storage is refused instead.
-    exclude: [...configDefaults.exclude, ...(mode === 'wasm' ? ['test/*.online-storage.test.ts'] : [])],
-    env: mode === 'wasm' ? { CASCLIB_FORCE_WASM: '1' } : {},
     // Online-storage tests walk full CDN-backed file lists synchronously (6-11s each).
     // Jest never enforced its timeout on sync tests; Vitest does.
     testTimeout: 60_000,
@@ -22,4 +19,4 @@ export default defineConfig(({ mode }) => ({
       reporter: ['text', 'json-summary', 'lcov'],
     },
   },
-}));
+});
