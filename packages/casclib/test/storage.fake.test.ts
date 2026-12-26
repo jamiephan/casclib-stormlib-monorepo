@@ -10,7 +10,7 @@ import * as path from "path";
 import { CascError, CascStorageInfoClass } from "../lib";
 import { FakeCascStorage, fakeStorage } from "./fake-storage";
 
-const TEST_DIR = path.join(os.tmpdir(), "CASCLIB_TESTS_fake");
+const TEST_DIR = path.join(os.tmpdir(), `CASCLIB_TESTS_fake_${process.pid}`);
 
 beforeAll(() => {
   fs.rmSync(TEST_DIR, { recursive: true, force: true });

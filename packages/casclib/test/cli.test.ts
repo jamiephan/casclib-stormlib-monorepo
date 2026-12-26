@@ -5,13 +5,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { CommanderError } from 'commander';
 import { createCli, DEFAULT_CDN, defaultCacheDir, ExitStatus, maskToRegExp, reason } from '../lib/cli';
+import { packageRoot } from './package-root';
 import { Storage } from '../lib/storage';
 
 vi.mock('../lib/storage', () => ({
   Storage: { openAsync: vi.fn(), openOnlineAsync: vi.fn() }
 }));
 
-const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'dist', 'cli.js');
 const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, ...args]);
 const parse = (...args: string[]) => createCli().parseAsync(args, { from: 'user' });
@@ -76,7 +76,7 @@ describe('casclib CLI: conventions', () => {
   it('prints the package version', () => {
     const result = run('--version');
     expect(result.status).toBe(0);
-    expect(result.stdout.toString().trim()).toBe(require('../package.json').version);
+    expect(result.stdout.toString().trim()).toBe(require(path.join(packageRoot, 'package.json')).version);
   });
 
   it.each([

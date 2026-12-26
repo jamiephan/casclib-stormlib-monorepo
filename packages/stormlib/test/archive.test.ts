@@ -8,7 +8,7 @@ import { MPQ_CREATE_ATTRIBUTES, MPQ_CREATE_LISTFILE } from "../lib/constants";
 
 // Helper to get unique test directory
 const getTestDir = (testName: string): string => {
-  return path.join(os.tmpdir(), "STORMLIB_TEST", "archive", testName);
+  return path.join(os.tmpdir(), `STORMLIB_TEST_${process.pid}`, "archive", testName);
 };
 
 // Helper to ensure directory exists
@@ -33,14 +33,13 @@ const createTestFile = (filePath: string, content: string): void => {
 
 // Clean up entire STORMLIB_TEST folder before all tests
 beforeAll(() => {
-  const stormlibTestDir = path.join(os.tmpdir(), "STORMLIB_TEST", "archive");
+  const stormlibTestDir = path.join(os.tmpdir(), `STORMLIB_TEST_${process.pid}`, "archive");
   cleanupDir(stormlibTestDir);
   ensureDir(stormlibTestDir);
 });
 
 afterAll(() => {
-  const stormlibTestDir = path.join(os.tmpdir(), "STORMLIB_TEST", "archive");
-  cleanupDir(stormlibTestDir);
+  cleanupDir(path.join(os.tmpdir(), `STORMLIB_TEST_${process.pid}`));
 });
 
 describe("Archive.create() and Archive.close()", () => {
