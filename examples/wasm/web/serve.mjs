@@ -1,40 +1,38 @@
-// Tiny static server for the browser sample (no dependencies).
+// Tiny static server for the browser demos (no dependencies).
 //
 //   node examples/wasm/web/serve.mjs [port]
 //
-// then open http://localhost:8080 (StormLib) or http://localhost:8080/casclib.html
-//
-// It sends the two headers that make the page cross-origin isolated
-// (Cross-Origin-Opener-Policy + Cross-Origin-Embedder-Policy). The wasm build
-// uses pthreads, which need SharedArrayBuffer, which browsers only enable on
-// isolated pages. Any server works if it sends the same headers.
+// It sends the two headers that make a page cross-origin isolated. The wasm
+// build uses pthreads, which need SharedArrayBuffer, which browsers only enable
+// on isolated pages. Any server works if it sends the same headers.
 
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 
-const repo = path.resolve(import.meta.dirname, '../../..');
 const port = Number(process.argv[2] ?? 8080);
+const here = import.meta.dirname;
+const packages = path.resolve(here, '../../../packages');
+
+const pages = ['stormlib.html', 'casclib.html', 'casclib-worker.js', 'shared.js', 'shared.css'];
+// The published packages export these folders as @jamiephan/<lib>-wasm/web/*.
+const webBuild = (lib) => ['buffer-shim.js', 'emnapi.js', `${lib}.js`, `${lib}.wasm`]
+  .map((name) => [`/${lib}/${name}`, path.join(packages, `${lib}-wasm/wasm/web`, name)]);
 
 // URL path -> file on disk. Nothing else is served.
-const routes = {
-  '/': path.join(import.meta.dirname, 'index.html'),
-  '/stormlib.js': path.join(repo, 'packages/stormlib/prebuilds/wasm32-web/stormlib.js'),
-  '/stormlib.wasm': path.join(repo, 'packages/stormlib/prebuilds/wasm32-web/stormlib.wasm'),
-  '/casclib.html': path.join(import.meta.dirname, 'casclib.html'),
-  '/casclib-worker.js': path.join(import.meta.dirname, 'casclib-worker.js'),
-  '/buffer-shim.js': path.join(import.meta.dirname, 'buffer-shim.js'),
-  '/casclib.js': path.join(repo, 'packages/casclib/prebuilds/wasm32-web/casclib.js'),
-  '/casclib.wasm': path.join(repo, 'packages/casclib/prebuilds/wasm32-web/casclib.wasm'),
-  '/emnapi.js': path.join(repo, 'node_modules/@emnapi/runtime/dist/emnapi.iife.js'),
-  '/sample.stormmap': path.join(repo, 'packages/stormlib/test/files/hero/s2ma/AlteracPass20260219.stormmap'),
-};
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
+const routes = new Map([
+  ['/', path.join(here, 'stormlib.html')],
+  ...pages.map((name) => [`/${name}`, path.join(here, name)]),
+  ...webBuild('stormlib'),
+  ...webBuild('casclib'),
+  ['/sample.stormmap', path.join(packages, 'stormlib/test/files/hero/s2ma/AlteracPass20260219.stormmap')],
+]);
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
 
 http.createServer((req, res) => {
-  const file = routes[new URL(req.url, 'http://x').pathname];
+  const file = routes.get(new URL(req.url, 'http://x').pathname);
   if (!file || !fs.existsSync(file)) {
-    res.writeHead(404).end(file ? `missing ${path.relative(repo, file)}: run the web build first` : 'not found');
+    res.writeHead(404).end(file ? `missing ${file}: run "pnpm build:wasm" first` : 'not found');
     return;
   }
   res.writeHead(200, {
@@ -43,4 +41,7 @@ http.createServer((req, res) => {
     'Cross-Origin-Embedder-Policy': 'require-corp',
   });
   fs.createReadStream(file).pipe(res);
-}).listen(port, () => console.log(`http://localhost:${port}`));
+}).listen(port, () => {
+  console.log(`StormLib: http://localhost:${port}/stormlib.html`);
+  console.log(`CascLib:  http://localhost:${port}/casclib.html`);
+});

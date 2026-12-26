@@ -1,17 +1,12 @@
-// Use the WebAssembly build through the normal package API.
+// Create and read an MPQ archive with the WebAssembly build. The API is the one
+// @jamiephan/stormlib has.
 //
-//   STORMLIB_FORCE_WASM=1 node examples/wasm/stormlib-wasm.mjs
-//
-// Without STORMLIB_FORCE_WASM the package picks the native addon when one is
-// available and only falls back to prebuilds/wasm32/stormlib.wasm otherwise.
-// Both expose exactly the same API.
+//   node examples/wasm/node/stormlib.mjs
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Archive, runtime } from '@jamiephan/stormlib';
-
-console.log(`stormlib runtime: ${runtime}`); // 'wasm' or 'native'
+import { Archive } from '@jamiephan/stormlib-wasm';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stormlib-wasm-'));
 const mpq = path.join(dir, 'demo.mpq');

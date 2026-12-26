@@ -6,7 +6,9 @@
 //
 // Messages: { id, type: 'ping' | 'open' | 'list' | 'read', ... } -> { id, result } | { id, error }
 
-importScripts('buffer-shim.js', 'emnapi.js', 'casclib.js');
+// casclib/ is @jamiephan/casclib-wasm/web/. Order matters: emnapi reads
+// globalThis.Buffer when it loads.
+importScripts('casclib/buffer-shim.js', 'casclib/emnapi.js', 'casclib/casclib.js');
 
 // Emscripten spawns its pthread workers from the script that loaded it, which
 // is this file (Emscripten 6 has no option to point them elsewhere). In those,
@@ -19,7 +21,8 @@ if (self.name !== 'em-pthread') {
   let storage;   // the open casc.Storage
 
   const ready = (async () => {
-    Module = await casclibWasm();
+    // In a worker, casclib.wasm is looked up next to *this* script by default.
+    Module = await casclibWasm({ locateFile: (name) => `casclib/${name}` });
     casc = Module.emnapiInit({ context: emnapi.getDefaultContext() });
   })();
 
