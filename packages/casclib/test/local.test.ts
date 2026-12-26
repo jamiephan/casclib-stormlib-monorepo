@@ -22,7 +22,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 
-const TEST_DIR = path.join(os.tmpdir(), "CASCLIB_TESTS_local");
+const TEST_DIR = path.join(os.tmpdir(), `CASCLIB_TESTS_local_${process.pid}`);
 
 beforeAll(() => {
   fs.rmSync(TEST_DIR, { recursive: true, force: true });

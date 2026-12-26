@@ -8,10 +8,14 @@
  * Most consumers should use the high-level `Archive` / `File` classes from
  * the package entry point instead.
  */
-import * as path from 'path';
+import * as addon from '#addon';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-export const native = require('node-gyp-build')(path.join(__dirname, '..'));
+/** Which build of the addon a package contains. */
+export type Runtime = 'native' | 'wasm';
+
+export const native: any = addon.native;
+/** `'native'` in `@jamiephan/stormlib`, `'wasm'` in `@jamiephan/stormlib-wasm`. */
+export const runtime: Runtime = addon.runtime;
 const bindings = native;
 
 /**

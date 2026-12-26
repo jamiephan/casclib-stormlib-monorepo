@@ -8,6 +8,9 @@ pnpm monorepo (`pnpm-workspace.yaml` → `packages/*`) shipping Node.js N-API bi
 
 - `@jamiephan/casclib` — CASC storage (modern Blizzard: WoW, D3/D4, Overwatch, SC2, HotS, WC3 Reforged)
 - `@jamiephan/stormlib` — MPQ archives (classic Blizzard)
+- `@jamiephan/casclib-wasm`, `@jamiephan/stormlib-wasm` — the same two libraries as WebAssembly (experimental), built from the native packages' sources
+
+Human docs live in `docs/` (index: `docs/README.md`): `architecture.md` (package layout, the `#addon` seam), `development.md`, `webassembly.md`. Keep each fact in one place and link to it; this file holds the rules and pitfalls.
 
 Upstream C++ sources are git submodules **inside each package**: `packages/casclib/thirdparty/CascLib` and `packages/stormlib/thirdparty/StormLib`. They are **compiled directly** by each package's `binding.gyp` (no prebuilt static lib) — every `.cpp` from upstream is listed explicitly, with package-relative paths (`thirdparty/<Lib>/src/...`). Keep them inside the package: release-please only counts changes under `packages/<pkg>/`, so a submodule bump there triggers a release, and the package `files` list ships `thirdparty/<Lib>/src/` + `LICENSE` so the from-source install fallback works.
 
@@ -41,6 +44,8 @@ pnpm clean           # node-gyp clean + rimraf dist
 
 Always `pnpm run rebuild`, never bare `pnpm rebuild` — `rebuild` is a pnpm built-in (re-runs dependency install scripts) that shadows the script of the same name and silently skips tsc.
 
+`pnpm test` / `test:coverage` skip the `-wasm` packages (they need `pnpm build:wasm` output); `pnpm test:wasm` runs only those.
+
 Per-package (run from `packages/casclib/` or `packages/stormlib/`, or with `--filter`):
 
 ```bash
@@ -71,6 +76,19 @@ npx node-gyp rebuild
 2. **TypeScript** (`tsc`): `lib/*.ts` → `dist/*.js` + `.d.ts`. Target ES2022, CommonJS, strict mode.
 The packages ship CommonJS only (`.node` addons are inherently CJS). ESM consumers `import { Storage } from '@jamiephan/casclib'` straight from `dist/index.js`: Node's CJS named-export detection (cjs-module-lexer) recognises tsc's `Object.defineProperty(exports, …)` / `__exportStar` output, so no `.mjs` wrapper is generated. `import x from …` yields `module.exports`. `test/esm.test.ts` guards this from a real Node ESM context — keep `lib/index.ts` exports static (no computed `exports[name] = …`) or the lexer can't see them.
 
+## WebAssembly packages
+
+`packages/<lib>-wasm` holds no library source: it compiles `../<lib>/lib`, builds the C++ listed in `../<lib>/binding.gyp`, and runs `../<lib>/test`. Pipeline, output layout and toolchain upgrades: `docs/webassembly.md`. Seam: `docs/architecture.md`.
+
+- **`#addon`**: `lib/bindings.ts` is the only importer. package.json `imports` resolves it at run time, a Vitest alias in tests, and root `tsconfig.json` `paths` → `types/addon.d.ts` (the contract) for types. A new loader export needs all of `types/addon.d.ts`, `lib/addon.ts` (both native packages) and `scripts/wasm/runtime/node-loader.cjs`. Never import `./addon` from other `lib/` files: the wasm tsconfig excludes it.
+- Native packages contain nothing wasm-related. Wasm-only defines go in `wasm.config.mjs`, not in `binding.gyp`.
+- Build with `pnpm build:wasm --docker` (one package: `node scripts/wasm/build.mjs packages/<lib>-wasm --docker`), then `pnpm build`, then `pnpm test:wasm`. `test/wasm.test.ts` imports the package by name, so it needs `dist/`.
+- Emscripten 6.0.2 and emnapi 1.11.3 are pinned together, and the image digest is in two places (`scripts/wasm/docker.mjs`, `build-test-wasm.yml`).
+- The build patches the submodule and reverts it afterwards. If `git status` shows a dirty submodule after an interrupted build, run the build again. Don't commit it.
+- Shared tests must locate `dist/` and `package.json` through `test/package-root.ts` (`PACKAGE_ROOT`), never `__dirname`.
+- Online storage in wasm is Node-only, through CascLib patch `0003` (`docs/webassembly.md#online-storage`). `casclib-wasm` runs casclib's CDN suites except `hero`, which is too slow there.
+- Browser build (`wasm/web/`): low-level binding only. In a worker, pass `locateFile` (the `.wasm` is looked up next to the worker script), and skip your own code when `self.name === 'em-pthread'` (Emscripten starts pthreads from that script). Check changes with the demos in `examples/wasm/web/`; CI does not cover the browser build.
+
 ## Two-layer API design
 
 Each package exposes both layers from the same entry point (`lib/index.ts` only re-exports):
@@ -78,7 +96,7 @@ Each package exposes both layers from the same entry point (`lib/index.ts` only 
 - **High-level wrapper** (`lib/storage.ts`+`lib/file.ts` for casclib, `lib/archive.ts`+`lib/file.ts` for stormlib): `Storage` / `Archive` / `File` classes with friendly camelCase methods. A wrapper is always open: the only way to get one is a static factory (`Storage.open/openAsync/openOnline/openOnlineAsync/openEx`, `Archive.open/openAsync/create`) or `new X(binding)` around an already-open binding; there is no instance `open()`, and `isOpen` only turns false after `close()`. Async variants run on worker threads (`readFileAsync`, `extractFileAsync`, ...). The two packages share one shape: `readFile(name, encoding?)` returns a Buffer, or a string when an encoding is given (`fs.readFileSync` convention); `hasFile`; `files(pattern)` / `listFiles(pattern)` / `extractFiles(dir, pattern)` take a `FilePattern` (`string` wildcard mask filtered natively, or `RegExp` tested in JS); `[Symbol.iterator]` and `[Symbol.dispose]`. Keep that shape aligned when adding methods, and prefer an options object over positional optional args. Don't add aliases or one-line convenience wrappers (`readFileAsJson`, `getTotalSize`); the redesign removed them.
 - **Low-level bindings** (`lib/bindings.ts`): `CascStorageBinding` / `MPQArchiveBinding` instances exposing **exact upstream C++ function names** (`CascOpenStorage`, `SFileOpenArchive`, `CascGetFileSize64`). See `packages/*/BINDING_NAMING_CONVENTION.md`.
 
-Other TS modules per package: `lib/errors.ts` (`CascError`/`StormError` + `invoke`/`invokeAsync` translation helpers), `lib/constants.ts` (constants). Wrapper classes implement `[Symbol.dispose]()` directly (Node ≥26 has it natively).
+Other TS modules per package: `lib/addon.ts` (native loader, see `#addon` above), `lib/errors.ts` (`CascError`/`StormError` + `invoke`/`invokeAsync` translation helpers), `lib/constants.ts` (constants). Wrapper classes implement `[Symbol.dispose]()` directly (Node ≥26 has it natively).
 
 Errors: the native layer attaches `code` (numeric, from `GetCascError`/`SErrGetLastError`) and `codeName` (e.g. `"ERROR_FILE_NOT_FOUND"`) to every thrown error/rejection. Wrapper methods route native calls through `invoke()`/`invokeAsync()`, which rethrow as `CascError`/`StormError`. Detection in `from()` is shape-based, not `instanceof Error` — native errors come from the real Node realm and can fail `instanceof` across realms/test-runner sandboxes.
 
@@ -92,7 +110,7 @@ Adding a new native method requires four edits in lockstep:
 
 ## CLI (`lib/cli.ts`, commander)
 
-The two `cli.ts` files deliberately share their core (errors, `Output`, `--mask`/`--exclude` selection, `extractEntries`); change both together. User docs live in each package README's "Command Line" section.
+The two `cli.ts` files deliberately share their core (errors, `Output`, `--mask`/`--exclude` selection, `extractEntries`); change both together. User docs live in `packages/<lib>/docs/cli.md`.
 
 - Exit codes: 0 ok, 1 runtime failure (including partial batch failures, signalled by `ExitStatus`), 2 usage. Commander's own usage errors exit 1, so `main()` maps every non-zero `CommanderError` to 2. Our own usage errors go through `usageError()`.
 - Errors print as `<cli>: <subject>: <reason>`. `reason()` maps `codeName`/fs `code` to short text, and `-v` shows the full native message. Subjects are archive names, which are untrusted, so they always go through `escapeControlChars`.
@@ -104,6 +122,7 @@ The two `cli.ts` files deliberately share their core (errors, `Output`, `--mask`
 
 ## C++ binding conventions
 
+- Returning an object from an `EscapableHandleScope`: `return scope.Escape(obj).As<Napi::Object>();`, never `.ToObject()`. `ToObject()` creates a new handle inside the scope that is about to close. V8 tolerates that dangling handle, but emnapi (wasm) frees it and the method returns `undefined`.
 - `NAPI_DISABLE_CPP_EXCEPTIONS` is set. Library failures must be thrown via `ThrowCascError(env, msg)` / `ThrowStormError(env, msg)` (defined in `src/errors.cpp` — appends the error suffix and sets `code`/`codeName` props); plain `Napi::TypeError` for argument validation. Do not use C++ `throw`.
 - `src/native_handle.h` (one per package) is the shared plumbing for wrapped handles:
   - Every method starts with `if (!RequireUsable(env, isOpen && h, pendingOps, "File")) return env.Null();` — throws "X is not open" or "X has a pending async operation". `Close()`/open methods use `RequireIdle`.
@@ -131,12 +150,12 @@ stormlib tests use local MPQ fixtures under `packages/stormlib/test/files/`. `te
 `.github/workflows/release.yml` — [release-please](https://github.com/googleapis/release-please) (manifest mode, defaults), runs on every push to `master`. Config: `release-please-config.json`; current versions: `.release-please-manifest.json`.
 
 - Commits must follow **Conventional Commits** (squash-merge PR titles). Only commits touching `packages/<pkg>/` count toward that package — this includes its upstream submodule bump (`packages/<pkg>/thirdparty/`).
-- One release PR per package. Merging it creates the `<pkg>/vX.Y.Z` tag + a **draft** GitHub release (`draft` + `force-tag-creation` in the config); the workflow then builds + tests prebuilds on 8 targets via `build-test.yml` (see below) with `upload-prebuilds: true`, verifies all 8 are present (Linux files are `*.glibc.node` / `*.musl.node` via `--tag-libc`), runs `npm publish --provenance` (OIDC trusted publishing, bound to the `release.yml` filename — don't rename it), and finally sets the release title to `@jamiephan/<pkg> vX.Y.Z`, renders `.github/release-notes-template.md` (Change Log + Full Changelog compare link vs. the previous stable `<pkg>/v*` tag, then install/platforms/docs; `envsubst` vars `CHANGELOG`, `COMPARE_URL`, `PKG`, `VERSION`, `GITHUB_REPOSITORY`) around release-please's changelog, and un-drafts it.
+- One release PR per library: the `linked-versions` plugin releases `<lib>` and `<lib>-wasm` together at the same version, because release-please can't see that a change under `packages/<lib>/` also affects `<lib>-wasm`. Merging it creates a `<pkg>/vX.Y.Z` tag + a **draft** GitHub release for each package (`draft` + `force-tag-creation` in the config); the workflow then builds + tests prebuilds on 8 targets via `build-test.yml` (see below) with `upload-prebuilds: true`, verifies all 8 are present (Linux files are `*.glibc.node` / `*.musl.node` via `--tag-libc`), (`-wasm` packages: built once via `build-test-wasm.yml`, artifact `wasm-<pkg>`), runs `npm publish --provenance` (OIDC trusted publishing, bound to the `release.yml` filename — don't rename it), and finally sets the release title to `@jamiephan/<pkg> vX.Y.Z`, renders `.github/release-notes-template.md`, or `-wasm.md` (Change Log + Full Changelog compare link vs. the previous stable `<pkg>/v*` tag, then install/platforms/docs; `envsubst` vars `CHANGELOG`, `COMPARE_URL`, `PKG`, `VERSION`, `GITHUB_REPOSITORY`) around release-please's changelog, and un-drafts it.
 - **Never bump versions, tag, or edit the manifest by hand.**
 
-`.github/workflows/build-test.yml` (reusable, `workflow_call`) is the single definition of the 8-target matrix (6 OS/arch runner combos + linux musl x64/arm64 in a `docker://node:26-alpine` step, not a job `container:`, because the runner has no arm64 musl Node for JS actions) and of the build: `prebuildify && build && typecheck && <test-script>` — the same native build path that gets published. Inputs: `packages` (JSON array of package dir names), `test-script`, `upload-prebuilds` (artifacts `prebuilds-<pkg>-<job-index>`). Both `pr-test.yml` and `release.yml` call it.
+`.github/workflows/build-test.yml` (reusable, `workflow_call`) is the single definition of the 8-target matrix (6 OS/arch runner combos + linux musl x64/arm64 in a `docker://node:26-alpine` step, not a job `container:`, because the runner has no arm64 musl Node for JS actions) and of the build: `prebuildify && build && typecheck && <test-script>` — the same native build path that gets published. Inputs: `packages` (JSON array of package dir names), `test-script`, `upload-prebuilds` (artifacts `prebuilds-<pkg>-<job-index>`). Both `pr-test.yml` and `release.yml` call it, and likewise `build-test-wasm.yml` for the `-wasm` packages.
 
-`.github/workflows/pr-test.yml` (workflow name "Test") calls `build-test.yml` with `test:coverage` on every PR, push to `master`, and manual dispatch. A `changes` job (`dorny/paths-filter`) picks the packages from the diff: `packages/<pkg>/**` → that package; shared build inputs (root `package.json`, lockfile, `pnpm-workspace.yaml`/`tsconfig.json`, `.gitmodules`, `pr-test.yml`, `build-test.yml`) → both; anything else (docs, release config) → nothing. Manual dispatch tests both. Add new shared root build files to the `&shared` list there. PR runs cancel superseded runs via `concurrency`. pnpm version comes from the root `packageManager` field (pnpm/action-setup reads it); pnpm store is cached via setup-node.
+`.github/workflows/pr-test.yml` (workflow name "Test") calls `build-test.yml` with `test:coverage` on every PR, push to `master`, and manual dispatch. A `changes` job (`dorny/paths-filter`) picks the packages from the diff: `packages/<lib>/**` → `<lib>` and `<lib>-wasm`; `packages/<lib>-wasm/**` → that package; `scripts/wasm/**` → both `-wasm` packages; shared build inputs (root `package.json`, lockfile, `pnpm-workspace.yaml`/`tsconfig.json`, `types/`, `.gitmodules`, `pr-test.yml`, `build-test.yml`) → all; anything else (docs, release config) → nothing. Manual dispatch tests all. Add new shared root build files to the `&shared` list there. PR runs cancel superseded runs via `concurrency`. pnpm version comes from the root `packageManager` field (pnpm/action-setup reads it); pnpm store is cached via setup-node.
 
 `.github/dependabot.yml` keeps GitHub Actions (weekly, grouped), npm deps (monthly), and the upstream submodules (monthly) updated, with Conventional Commit prefixes (`ci`, `fix(deps)`/`chore(deps-dev)`, `feat(deps)`) so release-please classifies them.
 
@@ -149,10 +168,12 @@ Supply-chain pins (keep them pinned when editing workflows):
 ## Files worth knowing
 
 - `packages/*/binding.gyp` — source list, defines, platform conds. Edit when adding/removing upstream `.cpp` files.
-- `packages/*/lib/bindings.ts` — raw N-API contract (TypeScript declarations of the C++ surface) + native loader.
+- `packages/*/lib/bindings.ts` — raw N-API contract (TypeScript declarations of the C++ surface).
+- `packages/{casclib,stormlib}/docs/` — user docs: `guide.md`, `api.md`, `cli.md`. The READMEs stay short and link there.
+- `types/addon.d.ts`, `scripts/wasm/` — the native/wasm seam and the wasm build.
 - `packages/casclib/lib/storage.ts`, `packages/stormlib/lib/archive.ts`, `packages/*/lib/file.ts` — wrapper classes + JSDoc that drives the public API docs.
 - `packages/*/lib/errors.ts` — `CascError`/`StormError` and native-error translation.
 - `packages/*/lib/constants.ts` — constants (casclib re-exports from the native addon; stormlib hardcodes MPQ flags/locales/compression, checked against `StormLib.h` by `test/constants.test.ts`).
 - `packages/*/src/native_handle.h` — `RequireUsable`/`RequireIdle` guards (throw coded errors: `ERROR_INVALID_HANDLE` not open, `ERROR_CAN_NOT_COMPLETE` busy, so they surface as `CascError`/`StormError`) + `PromiseWorker` base for async methods.
 - `packages/*/src/errors.cpp` — `ThrowCascError`/`ThrowStormError`, `MakeCascError`/`MakeStormError`, error-name tables.
-- `.github/copilot-instructions.md` — original detailed contributor guide; this file is the condensed operating manual.
+- `.github/copilot-instructions.md` — pointer to this file and `docs/`.

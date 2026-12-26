@@ -8,8 +8,9 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { packageRoot } from "./package-root";
 
-const dist = path.join(__dirname, "../dist/index.js");
+const dist = path.join(packageRoot, "dist/index.js");
 
 describe.skipIf(!fs.existsSync(dist))("ESM import of the built package", () => {
   it("exposes every CommonJS export as a named ESM export", () => {

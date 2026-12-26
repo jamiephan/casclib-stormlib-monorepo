@@ -5,8 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Archive, MPQ_CREATE_LISTFILE } from '../lib';
 import { maskToRegExp, reason, toArchiveName } from '../lib/cli';
+import { packageRoot } from './package-root';
 
-const packageRoot = path.resolve(__dirname, '..');
 const cliPath = path.join(packageRoot, 'dist', 'cli.js');
 const run = (...args: string[]) => spawnSync(process.execPath, [cliPath, ...args]);
 let directory: string;
@@ -57,7 +57,7 @@ describe('stormlib CLI: conventions', () => {
   it('prints the package version', () => {
     const result = run('--version');
     expect(result.status).toBe(0);
-    expect(result.stdout.toString().trim()).toBe(require('../package.json').version);
+    expect(result.stdout.toString().trim()).toBe(require(path.join(packageRoot, 'package.json')).version);
   });
 
   it.each([

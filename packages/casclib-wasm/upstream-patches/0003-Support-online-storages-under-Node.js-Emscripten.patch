@@ -1,0 +1,319 @@
+From 0eee4a69a02d6e3e70773e7d6de7dff355cb90c9 Mon Sep 17 00:00:00 2001
+From: Jamie Phan <9488815+jamiephan@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:59:13 +0800
+Subject: [PATCH] Support online storages under Node.js (Emscripten)
+
+Emscripten's sockets can not block, so CascLib's blocking send() and
+recv() don't work there and online storages can't be opened.
+
+With the new CASCLIB_NODE_SOCKETS option, Sockets.cpp uses node:net
+instead. Every calling thread starts a helper worker which owns the
+connections, and sleeps in Atomics.wait() until the helper is done. This
+also works on the main thread, so CascOpenOnlineStorage() stays
+synchronous. HTTP and Ribbit, parsing and the socket cache are unchanged.
+
+- The option is off by default and only valid with Emscripten. Other
+  builds are unchanged.
+- An unreachable host fails with ERROR_NETWORK_NOT_AVAILABLE.
+- In a browser there is no TCP: opening an online storage fails with
+  ERROR_NOT_SUPPORTED.
+- A connection that is silent for 60 seconds is closed.
+
+Applies on top of the CASCLIB_NO_SOCKETS patch.
+---
+ src/common/Sockets.cpp | 236 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 236 insertions(+)
+
+diff --git a/src/common/Sockets.cpp b/src/common/Sockets.cpp
+index f1755c9..4b91271 100644
+--- a/src/common/Sockets.cpp
++++ b/src/common/Sockets.cpp
+@@ -43,6 +43,193 @@ static HANDLE inline SocketToHandle(SOCKET sock)
+     return (HANDLE)(intptr_t)(sock);
+ }
+ 
++//-----------------------------------------------------------------------------
++// Blocking TCP for Emscripten under Node.js (CASCLIB_NODE_SOCKETS)
++//
++// Emscripten's own sockets cannot block, but CascLib needs blocking ones.
++// Each calling thread starts a helper worker that owns its node:net connections,
++// and sleeps in Atomics.wait() until the helper has finished the operation.
++// This also works on the main thread, because Node.js allows blocking there.
++//
++// Connections are identified by host and port, and belong to the calling thread.
++// NODE_SOCKET_SEND therefore connects (or reconnects) when it needs to.
++
++#ifdef CASCLIB_NODE_SOCKETS
++
++#ifndef __EMSCRIPTEN__
++#error CASCLIB_NODE_SOCKETS requires Emscripten
++#endif
++
++#include <emscripten/em_js.h>
++
++#define NODE_SOCKET_CONNECT         0       // Returns 0 on success
++#define NODE_SOCKET_SEND            1       // Returns 0 on success
++#define NODE_SOCKET_RECV            2       // Returns number of bytes, 0 if closed by the remote host
++#define NODE_SOCKET_CLOSE           3       // Returns 0
++
++#define NODE_SOCKET_ERROR         (-1)      // Network error or timeout
++#define NODE_SOCKET_NOT_SUPPORTED (-2)      // Not running under Node.js
++
++EM_JS_DEPS(casclib_node_socket, "$UTF8ToString");
++
++// Must not use "//" inside strings: this is processed by the C preprocessor
++EM_JS(int, casclib_node_socket, (int op, const char * hostName, int portNum, void * buffer, int length), {
++    const DATA_SIZE = 0x40000;
++    const IDLE_TIMEOUT = 60000;             /* The helper gives up on a silent connection */
++    const WAIT_TIMEOUT = 300000;            /* The caller gives up on the helper */
++
++    /* Runs in the helper worker. Must be self-contained, it is passed as source code */
++    function helperMain() {
++        const { parentPort, workerData } = require('node:worker_threads');
++        const dns = require('node:dns');
++        const net = require('node:net');
++        const control = new Int32Array(workerData.control);
++        const data = new Uint8Array(workerData.data);
++        const connections = new Map();
++
++        function connectTo(address, port) {
++            return new Promise((resolve, reject) => {
++                const conn = { chunks: [], closed: false, request: null, wake: null };
++                const wake = () => { if (conn.wake) conn.wake(); };
++                conn.socket = net.connect({ host: address, port });
++                conn.socket.setNoDelay(true);
++                conn.socket.setTimeout(workerData.idleTimeout, () => conn.socket.destroy(new Error('timeout')));
++                conn.socket.on('connect', () => resolve(conn));
++                conn.socket.on('data', (chunk) => { conn.chunks.push(chunk); wake(); });
++                conn.socket.on('end', () => { conn.closed = true; wake(); });
++                conn.socket.on('error', (err) => { conn.error = err; reject(err); });
++                conn.socket.on('close', () => { conn.closed = true; wake(); });
++            });
++        }
++
++        async function connect(key, host, port) {
++            let lastError;
++            for (const { address } of await dns.promises.lookup(host, { family: 4, all: true })) {
++                try {
++                    const conn = await connectTo(address, port);
++                    connections.set(key, conn);
++                    return conn;
++                } catch (err) {
++                    lastError = err;
++                }
++            }
++            throw lastError;
++        }
++
++        function close(key) {
++            const conn = connections.get(key);
++            connections.delete(key);
++            if (conn) conn.socket.destroy();
++        }
++
++        /* An idle connection is reused only if it is open and has no unread data */
++        function findIdle(key) {
++            const conn = connections.get(key);
++            if (conn && !conn.closed && conn.chunks.length === 0) return conn;
++            close(key);
++            return null;
++        }
++
++        async function send(key, host, port, request) {
++            const idle = findIdle(key);
++            const conn = idle || await connect(key, host, port);
++            /* Kept until the first response byte arrives, see recv() */
++            conn.request = conn.used ? request : null;
++            conn.used = true;
++            conn.socket.write(request);
++            return 0;
++        }
++
++        async function recv(key, host, port, length) {
++            let conn = connections.get(key);
++            if (!conn) return -1;
++            for (;;) {
++                if (conn.chunks.length !== 0) {
++                    const chunk = conn.chunks[0];
++                    const count = Math.min(chunk.length, length, data.length);
++                    data.set(chunk.subarray(0, count));
++                    if (count === chunk.length) conn.chunks.shift();
++                    else conn.chunks[0] = chunk.subarray(count);
++                    conn.request = null;
++                    return count;
++                }
++                if (conn.closed) {
++                    const { request, error } = conn;
++                    close(key);
++                    /* The server closed a kept-alive connection just as we reused it: send again */
++                    if (!request) return error ? -1 : 0;
++                    conn = await connect(key, host, port);
++                    conn.used = true;
++                    conn.socket.write(request);
++                    continue;
++                }
++                await new Promise((resolve) => { conn.wake = resolve; });
++                conn.wake = null;
++            }
++        }
++
++        parentPort.on('message', async ({ id, op, host, port, length, request }) => {
++            const key = host + ':' + port;
++            let result = 0;
++            try {
++                if (op === 0) { if (!findIdle(key)) await connect(key, host, port); }
++                else if (op === 1) result = await send(key, host, port, request);
++                else if (op === 2) result = await recv(key, host, port, length);
++                else close(key);
++            } catch (err) {
++                close(key);
++                result = -1;
++            }
++            Atomics.store(control, 1, result);
++            Atomics.store(control, 0, id);
++            Atomics.notify(control, 0);
++        });
++    }
++
++    if (typeof process !== 'object' || !process.versions || !process.versions.node) return -2;
++
++    /* Every thread has its own copy of this function, hence its own helper */
++    let helper = casclib_node_socket.helper;
++    if (!helper) {
++        const { Worker } = process.getBuiltinModule('node:worker_threads');
++        const control = new SharedArrayBuffer(8);
++        const data = new SharedArrayBuffer(DATA_SIZE);
++        const worker = new Worker('(' + helperMain.toString() + ')()', {
++            eval: true,
++            execArgv: [],
++            workerData: { control, data, idleTimeout: IDLE_TIMEOUT }
++        });
++        worker.on('error', () => { casclib_node_socket.helper = null; });
++        worker.unref();                     /* Don't keep the process running */
++        helper = { worker, control: new Int32Array(control), data: new Uint8Array(data), id: 0 };
++        casclib_node_socket.helper = helper;
++    }
++
++    buffer >>>= 0;
++    const previous = helper.id;
++    helper.id = (previous + 1) | 0;
++    helper.worker.postMessage({
++        id: helper.id,
++        op,
++        host: UTF8ToString(hostName >>> 0),
++        port: portNum,
++        length,
++        request: op === 1 ? HEAPU8.slice(buffer, buffer + length) : null
++    });
++
++    if (Atomics.wait(helper.control, 0, previous, WAIT_TIMEOUT) === 'timed-out') {
++        helper.worker.terminate();
++        casclib_node_socket.helper = null;
++        return -1;
++    }
++
++    const result = Atomics.load(helper.control, 1);
++    if (op === 2 && result > 0) HEAPU8.set(helper.data.subarray(0, result), buffer);
++    return result;
++});
++
++#endif  // CASCLIB_NODE_SOCKETS
++
+ //-----------------------------------------------------------------------------
+ // CASC_SOCKET functions
+ 
+@@ -64,6 +251,15 @@ char * CASC_SOCKET::ReadResponse(const char * request, size_t request_length, CA
+     // Lock the socket
+     CascLock(Lock);
+ 
++#ifdef CASCLIB_NODE_SOCKETS
++    // Send the request to the remote host. This reconnects by itself, if needed
++    if(casclib_node_socket(NODE_SOCKET_SEND, hostName, portNum, (void *)request, (int)request_length) != 0)
++    {
++        SetCascError(ERROR_NETWORK_NOT_AVAILABLE);
++        CascUnlock(Lock);
++        return NULL;
++    }
++#else
+     // Send the request to the remote host. On Linux, this call may send signal(SIGPIPE),
+     // we need to prevend that by using the MSG_NOSIGNAL flag. On Windows, it fails normally.
+     while(send(HandleToSocket(sock), request, (int)request_length, MSG_NOSIGNAL) == SOCKET_ERROR)
+@@ -76,6 +272,7 @@ char * CASC_SOCKET::ReadResponse(const char * request, size_t request_length, CA
+             return NULL;
+         }
+     }
++#endif
+ 
+     // Allocate buffer for server response. Allocate one extra byte for zero terminator
+     if((server_response = CASC_ALLOC_ZERO<char>(buffer_length + 1)) != NULL)
+@@ -102,7 +299,11 @@ char * CASC_SOCKET::ReadResponse(const char * request, size_t request_length, CA
+ 
+             // Receive the next part of the response, up to buffer size
+             // Return value 0 means "connection closed", -1 means an error
++#ifdef CASCLIB_NODE_SOCKETS
++            bytes_received = casclib_node_socket(NODE_SOCKET_RECV, hostName, portNum, server_response + total_received, (int)(buffer_length - total_received));
++#else
+             bytes_received = recv(HandleToSocket(sock), server_response + total_received, (int)(buffer_length - total_received), 0);
++#endif
+             if(bytes_received <= 0)
+             {
+                 MimeResponse.ParseResponse(server_response, total_received, true);
+@@ -148,6 +349,12 @@ char * CASC_SOCKET::ReadResponse(const char * request, size_t request_length, CA
+         }
+     }
+ 
++#ifdef CASCLIB_NODE_SOCKETS
++    // Don't let the next request read the rest of an abandoned response
++    if(dwErrCode != ERROR_SUCCESS)
++        casclib_node_socket(NODE_SOCKET_CLOSE, hostName, portNum, NULL, 0);
++#endif
++
+     // Unlock the socket
+     CascUnlock(Lock);
+ 
+@@ -290,6 +497,33 @@ PCASC_SOCKET CASC_SOCKET::New(PADDRINFO remoteList, PADDRINFO remoteItem, const
+     return pSocket;
+ }
+ 
++#ifdef CASCLIB_NODE_SOCKETS
++
++PCASC_SOCKET CASC_SOCKET::Connect(const char * hostName, unsigned portNum)
++{
++    PCASC_SOCKET pSocket;
++
++    // Connect now, so that an unreachable host fails here, like with real sockets
++    switch(casclib_node_socket(NODE_SOCKET_CONNECT, hostName, portNum, NULL, 0))
++    {
++        case 0:
++            // There is no socket handle: the connection is identified by host and port
++            if((pSocket = CASC_SOCKET::New(NULL, NULL, hostName, portNum, 0)) == NULL)
++                SetCascError(ERROR_NOT_ENOUGH_MEMORY);
++            return pSocket;
++
++        case NODE_SOCKET_NOT_SUPPORTED:
++            SetCascError(ERROR_NOT_SUPPORTED);
++            return NULL;
++
++        default:
++            SetCascError(ERROR_NETWORK_NOT_AVAILABLE);
++            return NULL;
++    }
++}
++
++#else   // CASCLIB_NODE_SOCKETS
++
+ PCASC_SOCKET CASC_SOCKET::Connect(const char * hostName, unsigned portNum)
+ {
+     PCASC_SOCKET pSocket;
+@@ -333,6 +567,8 @@ PCASC_SOCKET CASC_SOCKET::Connect(const char * hostName, unsigned portNum)
+     return NULL;
+ }
+ 
++#endif  // CASCLIB_NODE_SOCKETS
++
+ void CASC_SOCKET::Delete()
+ {
+     PCASC_SOCKET pThis = this;
+-- 
+2.56.1.windows.2
+

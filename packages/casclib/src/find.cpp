@@ -2,11 +2,20 @@
 
 Napi::FunctionReference CascFind::constructor;
 
+// Napi::Buffer::Copy() would also query the new buffer's address and length. That
+// is slow in the wasm build, and storages can list millions of entries.
+static napi_value KeyToBuffer(Napi::Env env, const BYTE* key) {
+  napi_value buffer = nullptr;
+  napi_status status = napi_create_buffer_copy(env, MD5_HASH_SIZE, key, nullptr, &buffer);
+  NAPI_THROW_IF_FAILED(env, status, nullptr);
+  return buffer;
+}
+
 Napi::Object FindDataToObject(Napi::Env env, const CASC_FIND_DATA& data) {
   Napi::Object result = Napi::Object::New(env);
   result.Set("fileName", Napi::String::New(env, data.szFileName));
-  result.Set("ckey", Napi::Buffer<BYTE>::Copy(env, data.CKey, MD5_HASH_SIZE));
-  result.Set("ekey", Napi::Buffer<BYTE>::Copy(env, data.EKey, MD5_HASH_SIZE));
+  result.Set("ckey", KeyToBuffer(env, data.CKey));
+  result.Set("ekey", KeyToBuffer(env, data.EKey));
   result.Set("tagBitMask", Napi::Number::New(env, (double)data.TagBitMask));
   result.Set("fileSize", Napi::Number::New(env, (double)data.FileSize));
   result.Set("plainName", data.szPlainName ? Napi::String::New(env, data.szPlainName) : env.Null());
@@ -43,7 +52,10 @@ Napi::Object CascFind::Start(Napi::Env env, HANDLE hStorage, const char* mask, c
     find->hFind = hFind;
     find->first = Napi::Persistent(FindDataToObject(env, data));
   }
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 CascFind::CascFind(const Napi::CallbackInfo& info)

@@ -1,0 +1,66 @@
+{
+  "name": "@jamiephan/stormlib-wasm",
+  "version": "0.0.0",
+  "description": "WebAssembly build of StormLib for Node.js and browsers - A library to read and write MPQ archives from Blizzard games",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jamiephan/casclib-stormlib-monorepo.git",
+    "directory": "packages/stormlib-wasm"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "stormlib": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./web/*": "./wasm/web/*",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#addon": "./wasm/node/index.cjs"
+  },
+  "scripts": {
+    "build": "tsc",
+    "build:wasm": "node ../../scripts/wasm/build.mjs",
+    "clean": "rimraf dist wasm build",
+    "test": "vitest run",
+    "prepublishOnly": "pnpm run build",
+    "typecheck": "tsc --noEmit -p test"
+  },
+  "keywords": [
+    "mpq",
+    "stormlib",
+    "blizzard",
+    "archive",
+    "wasm",
+    "webassembly",
+    "browser"
+  ],
+  "author": "jamiephan",
+  "license": "MIT",
+  "dependencies": {
+    "@emnapi/runtime": "1.11.3",
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "emnapi": "1.11.3",
+    "node-addon-api": "^8.9.2",
+    "rimraf": "^6.1.5",
+    "typescript": "7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "files": [
+    "dist/",
+    "wasm/",
+    "README.md"
+  ]
+}

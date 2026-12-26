@@ -126,7 +126,8 @@ An already-open binding can also be wrapped directly with `new Archive(binding)`
 
 | File | Contents |
 |---|---|
-| `lib/bindings.ts` | Native loader (`node-gyp-build`) + raw binding interfaces |
+| `lib/addon.ts` | Native loader (`node-gyp-build`), imported as `#addon` |
+| `lib/bindings.ts` | Raw binding interfaces |
 | `lib/constants.ts` | MPQ flags / locales / compression constants |
 | `lib/errors.ts` | `StormError`, `StormErrorCode`, native error translation |
 | `lib/archive.ts` | High-level `Archive` class + its option/result types |

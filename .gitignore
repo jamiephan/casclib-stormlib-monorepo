@@ -11,6 +11,9 @@ dist/
 # Prebuilds (committed to npm, but can be regenerated)
 prebuilds/
 
+# WebAssembly output (pnpm build:wasm)
+packages/*/wasm/
+
 # TypeScript
 *.tsbuildinfo
 

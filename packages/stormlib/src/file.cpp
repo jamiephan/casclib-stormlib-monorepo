@@ -82,7 +82,10 @@ Napi::Object MpqFile::NewInstance(Napi::Env env, HANDLE hFile, ArchiveLock lock)
   file->hFile = hFile;
   file->isOpen = true;
   file->lock = std::move(lock);
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 MpqFile::MpqFile(const Napi::CallbackInfo& info) 

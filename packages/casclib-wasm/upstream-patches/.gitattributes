@@ -1,0 +1,2 @@
+# Keep patches byte-exact: the CascLib CMakeLists.txt hunk is CRLF upstream.
+*.patch -text

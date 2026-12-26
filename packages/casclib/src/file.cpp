@@ -81,7 +81,10 @@ Napi::Object CascFile::NewInstance(Napi::Env env, HANDLE hFile) {
   CascFile* file = Napi::ObjectWrap<CascFile>::Unwrap(obj);
   file->hFile = hFile;
   file->isOpen = true;
-  return scope.Escape(napi_value(obj)).ToObject();
+  // As<>() reuses the escaped handle. ToObject() would create a new one
+  // inside this scope, which is freed when the scope closes (V8 tolerates
+  // that dangling handle; emnapi/wasm returns undefined).
+  return scope.Escape(napi_value(obj)).As<Napi::Object>();
 }
 
 CascFile::CascFile(const Napi::CallbackInfo& info) 

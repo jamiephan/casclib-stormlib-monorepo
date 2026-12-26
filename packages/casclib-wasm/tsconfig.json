@@ -1,0 +1,11 @@
+{
+  // Compiles the casclib package's TypeScript into this package. Only the binding
+  // loader differs: package.json `imports` maps #addon to wasm/node/index.cjs.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "../casclib/lib"
+  },
+  "include": ["../casclib/lib/**/*"],
+  "exclude": ["../casclib/lib/addon.ts"]
+}

@@ -1,0 +1,61 @@
+From 1e18ed2849fff123a564fb6568aa95f47d42194d Mon Sep 17 00:00:00 2001
+From: Jamie Phan <9488815+jamiephan@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:36:57 +0800
+Subject: [PATCH 2/2] Open storages on read-only file systems; keep socket
+ errors
+
+- CheckCascBuildFileExact() and FileAlreadyExists() only check that a
+  file exists, but opened it read-write (flags 0). On a read-only file
+  system, or a game directory the user cannot write to, the open fails
+  and CascOpenStorage() reports that .build.info does not exist. Open
+  these files with STREAM_FLAG_READ_ONLY.
+- BaseHttp_Open() overwrote the error set by sockets_connect() with
+  ERROR_SUCCESS, so a failed connection to the CDN reported success as
+  the last error. Return the sockets_connect() error instead.
+---
+ src/CascFiles.cpp         | 7 ++++---
+ src/common/FileStream.cpp | 3 +++
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/src/CascFiles.cpp b/src/CascFiles.cpp
+index 0a59806..8364251 100644
+--- a/src/CascFiles.cpp
++++ b/src/CascFiles.cpp
+@@ -1169,7 +1169,7 @@ static bool FileAlreadyExists(LPCTSTR szFileName)
+     ULONGLONG FileSize = 0;
+ 
+     // The file open must succeed and also must be of non-zero size
+-    if((pStream = FileStream_OpenFile(szFileName, 0)) != NULL)
++    if((pStream = FileStream_OpenFile(szFileName, STREAM_FLAG_READ_ONLY)) != NULL)
+     {
+         FileStream_GetSize(pStream, &FileSize);
+         FileStream_Close(pStream);
+@@ -1559,8 +1559,9 @@ DWORD CheckCascBuildFileExact(CASC_BUILD_FILE & BuildFile, LPCTSTR szLocalPath)
+         szFileType = szLocalPath + nLength - BuildTypes[i].nLength;
+         if(!_tcsicmp(BuildTypes[i].szFileName, szFileType))
+         {
+-            // We also try to open the file
+-            if((pStream = FileStream_OpenFile(szLocalPath, 0)) != NULL)
++            // We also try to open the file. Read-only is enough to check that it exists,
++            // and works on read-only file systems and directories the user can't write to.
++            if((pStream = FileStream_OpenFile(szLocalPath, STREAM_FLAG_READ_ONLY)) != NULL)
+             {
+                 CascStrCopy(BuildFile.szFullPath, _countof(BuildFile.szFullPath), szLocalPath);
+                 BuildFile.szPlainName = GetPlainFileName(BuildFile.szFullPath);
+diff --git a/src/common/FileStream.cpp b/src/common/FileStream.cpp
+index d0ac85d..13414f2 100644
+--- a/src/common/FileStream.cpp
++++ b/src/common/FileStream.cpp
+@@ -742,6 +742,9 @@ static bool BaseHttp_Open(TFileStream * pStream, LPCTSTR szFileName, DWORD dwStr
+             pStream->Base.Socket.pSocket = pSocket;
+             return true;
+         }
++
++        // sockets_connect() has set the last error. Don't overwrite it with ERROR_SUCCESS.
++        return false;
+     }
+ 
+     // Failure: set the last error and return false
+-- 
+2.56.1.windows.2
+
