@@ -1,6 +1,6 @@
 # Upstream patches: WebAssembly support for CascLib
 
-`git format-patch` series against the revision the `thirdparty/CascLib` submodule pins, which is also upstream `master` as of 2026-12-21 (`52f2edc`). The StormLib counterpart is in [`packages/stormlib/upstream-patches`](../../stormlib/upstream-patches/README.md).
+`git format-patch` series against the revision the `packages/casclib/thirdparty/CascLib` submodule pins, which is also upstream `master` as of 2026-12-21 (`52f2edc`). The StormLib counterpart is in [`packages/stormlib-wasm/upstream-patches`](../../stormlib-wasm/upstream-patches/README.md).
 
 | Patch | Effect on native builds |
 |---|---|
@@ -9,9 +9,9 @@
 
 ## Use in this repo
 
-`scripts/build-wasm.mjs` applies these patches to `thirdparty/CascLib` before the WebAssembly build and reverts them afterwards; native builds use the unpatched submodule. The `OS=='emscripten'` condition in `binding.gyp` defines `CASCLIB_NO_SOCKETS`, which 0001 adds, and 0002 makes online opens fail with that code instead of `ERROR_SUCCESS`.
+Applied during the WebAssembly build only: see [Upstream patches](../../../docs/webassembly.md#upstream-patches), which also covers submodule bumps.
 
-After a submodule bump the build fails if a patch no longer applies. Refresh the patch, or delete it once upstream has merged it. `.gitattributes` keeps the files byte-exact: the `CMakeLists.txt` hunk is CRLF upstream.
+`wasm.config.mjs` defines `CASCLIB_NO_SOCKETS`, which 0001 adds, and 0002 makes online opens fail with `ERROR_NOT_SUPPORTED` instead of `ERROR_SUCCESS`. `.gitattributes` keeps the files byte-exact: the `CMakeLists.txt` hunk is CRLF upstream.
 
 ## What they change
 
@@ -38,7 +38,7 @@ After a submodule bump the build fails if a patch no longer applies. Refresh the
 ```bash
 git clone https://github.com/<you>/CascLib && cd CascLib
 git switch -c wasm-support
-git am /path/to/packages/casclib/upstream-patches/*.patch
+git am /path/to/packages/casclib-wasm/upstream-patches/*.patch
 git push -u origin wasm-support   # then open a PR against ladislav-zezula/CascLib
 ```
 

@@ -1,0 +1,11 @@
+{
+  // Compiles the stormlib package's TypeScript into this package. Only the binding
+  // loader differs: package.json `imports` maps #addon to wasm/node/index.cjs.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "../stormlib/lib"
+  },
+  "include": ["../stormlib/lib/**/*"],
+  "exclude": ["../stormlib/lib/addon.ts"]
+}

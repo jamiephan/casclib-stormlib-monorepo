@@ -1,16 +1,15 @@
 /**
- * WebAssembly-build specifics. Runs under `pnpm test:wasm` (vitest --mode wasm,
- * which sets CASCLIB_FORCE_WASM); skipped against the native addon.
+ * WebAssembly specifics. The rest of the suite is packages/casclib/test, which
+ * vitest.config.ts runs against this package.
  */
 import { describe, it, expect } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
-import { Storage, CascError, runtime } from '../lib';
+import { Storage, CascError, runtime } from '@jamiephan/casclib-wasm';
 
-const wasm = process.env.CASCLIB_FORCE_WASM === '1';
 const cache = path.join(os.tmpdir(), 'casclib-wasm-test');
 
-describe.skipIf(!wasm)('wasm build', () => {
+describe('wasm build', () => {
   it('loads the wasm addon', () => {
     expect(runtime).toBe('wasm');
   });
@@ -31,11 +30,5 @@ describe.skipIf(!wasm)('wasm build', () => {
     await expect(Storage.openOnlineAsync(`${cache}*hero`)).rejects.toMatchObject({
       codeName: 'ERROR_NOT_SUPPORTED',
     });
-  });
-});
-
-describe.skipIf(wasm)('native build', () => {
-  it('loads the native addon', () => {
-    expect(runtime).toBe('native');
   });
 });

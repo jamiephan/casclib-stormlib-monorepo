@@ -1,6 +1,6 @@
 # Upstream patches: WebAssembly support for StormLib
 
-`git format-patch` series against the revision the `thirdparty/StormLib` submodule pins, which is also upstream `master` as of 2026-12-21 (`d60b7e6`). The CascLib counterpart is in [`packages/casclib/upstream-patches`](../../casclib/upstream-patches/README.md).
+`git format-patch` series against the revision the `packages/stormlib/thirdparty/StormLib` submodule pins, which is also upstream `master` as of 2026-12-21 (`d60b7e6`). The CascLib counterpart is in [`packages/casclib-wasm/upstream-patches`](../../casclib-wasm/upstream-patches/README.md).
 
 | Patch | Effect on native builds |
 |---|---|
@@ -8,9 +8,7 @@
 
 ## Use in this repo
 
-`scripts/build-wasm.mjs` applies these patches to `thirdparty/StormLib` before the WebAssembly build and reverts them afterwards; native builds use the unpatched submodule.
-
-After a submodule bump the build fails if a patch no longer applies. Refresh the patch, or delete it once upstream has merged it.
+Applied during the WebAssembly build only: see [Upstream patches](../../../docs/webassembly.md#upstream-patches), which also covers submodule bumps.
 
 ## What it changes
 
@@ -30,7 +28,7 @@ After a submodule bump the build fails if a patch no longer applies. Refresh the
 ```bash
 git clone https://github.com/<you>/StormLib && cd StormLib
 git switch -c wasm-support
-git am /path/to/packages/stormlib/upstream-patches/*.patch
+git am /path/to/packages/stormlib-wasm/upstream-patches/*.patch
 git push -u origin wasm-support   # then open a PR against ladislav-zezula/StormLib
 ```
 

@@ -1,16 +1,14 @@
 /**
- * WebAssembly-build specifics. Runs under `pnpm test:wasm` (vitest --mode wasm,
- * which sets STORMLIB_FORCE_WASM); the rest of the suite runs unchanged there.
+ * WebAssembly specifics. The rest of the suite is packages/stormlib/test, which
+ * vitest.config.ts runs against this package.
  */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { Archive, runtime } from '../lib';
+import { Archive, runtime } from '@jamiephan/stormlib-wasm';
 
-const wasm = process.env.STORMLIB_FORCE_WASM === '1';
-
-describe.skipIf(!wasm)('wasm build', () => {
+describe('wasm build', () => {
   it('loads the wasm addon', () => {
     expect(runtime).toBe('wasm');
   });
@@ -35,11 +33,5 @@ describe.skipIf(!wasm)('wasm build', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
-});
-
-describe.skipIf(wasm)('native build', () => {
-  it('loads the native addon', () => {
-    expect(runtime).toBe('native');
   });
 });
