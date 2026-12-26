@@ -86,6 +86,7 @@ The packages ship CommonJS only (`.node` addons are inherently CJS). ESM consume
 - Emscripten 6.0.2 and emnapi 1.11.3 are pinned together, and the image digest is in two places (`scripts/wasm/docker.mjs`, `build-test-wasm.yml`).
 - The build patches the submodule and reverts it afterwards. If `git status` shows a dirty submodule after an interrupted build, run the build again. Don't commit it.
 - Shared tests must locate `dist/` and `package.json` through `test/package-root.ts` (`PACKAGE_ROOT`), never `__dirname`.
+- Online storage in wasm is Node-only, through CascLib patch `0003` (`docs/webassembly.md#online-storage`). `casclib-wasm` runs casclib's CDN suites except `hero`, which is too slow there.
 - Browser build (`wasm/web/`): low-level binding only. In a worker, pass `locateFile` (the `.wasm` is looked up next to the worker script), and skip your own code when `self.name === 'em-pthread'` (Emscripten starts pthreads from that script). Check changes with the demos in `examples/wasm/web/`; CI does not cover the browser build.
 
 ## Two-layer API design

@@ -2,8 +2,7 @@
 //
 //   node examples/wasm/node/casclib.mjs "C:/Program Files/Heroes of the Storm"
 //
-// Local storages only: the wasm build has no network layer, so
-// Storage.openOnline() throws a CascError with codeName ERROR_NOT_SUPPORTED.
+// For Blizzard's CDN instead of an installed game, use Storage.openOnlineAsync().
 
 import { Storage } from '@jamiephan/casclib-wasm';
 

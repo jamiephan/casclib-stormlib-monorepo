@@ -24,6 +24,8 @@ The recommended route (Emscripten + emnapi `libemnapi-mt`, NODERAWFS, Node-only)
 
 ## TL;DR verdict
 
+- **Update (2026-12-27): online storage now works in Node.js**, through CascLib patch 0003. See [Online storage](../webassembly.md#online-storage). The statements below that it is unsupported are out of date.
+
 **Feasible for local storage/archive access. Online CASC (CDN) is the one real blocker.**
 
 - **StormLib → wasm: yes, cleanly.** It is portable C/C++ with a generic "Linux-like" fallback platform branch. Its only OS-specific pieces (mmap, WinINet HTTP, Win32 threads in LZMA) are already compiled out on non-Windows/non-Linux targets. It needs a handful of `-D` defines and no source patches. MPQ read, write, create and compact should all work.

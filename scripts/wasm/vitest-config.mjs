@@ -17,6 +17,8 @@ export function defineWasmConfig({ packageDir, sourcePackage, exclude = [] }) {
       dir: path.dirname(packageDir),
       include: [sourcePackage, path.basename(packageDir)].map((name) => `${name}/test/**/*.test.ts`),
       exclude: [...configDefaults.exclude, ...exclude],
+      testTimeout: 60_000,   // casclib's CDN suites download in tests and hooks
+      hookTimeout: 60_000,
       env: { PACKAGE_ROOT: packageDir },
       server: { deps: { external: [/\/wasm\/node\//] } },   // CommonJS: load with Node, don't transform
     },

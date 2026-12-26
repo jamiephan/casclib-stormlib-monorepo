@@ -14,9 +14,8 @@ It has the same API and command line as the native package,
 | --- | --- | --- |
 | Runs on | Node.js on Windows, macOS and Linux, x64 and arm64; elsewhere it compiles on install | Node.js on any platform, and browsers |
 | Install script or compiler | Only without a prebuilt binary | Never |
-| Speed | Fastest | Somewhat slower |
-| Online storage (Blizzard CDN) | Yes | No: opening one throws a `CascError` with `codeName` `ERROR_NOT_SUPPORTED` |
-
+| Speed | Fastest | Slower; listing every file of a large storage takes about 5 times as long |
+| Online storage (Blizzard CDN) | Yes | In Node.js. In browsers, opening one fails with `ERROR_NOT_SUPPORTED` |
 
 ## Node.js
 
@@ -37,7 +36,7 @@ for (const file of storage.files('*.txt')) {
 
 It reads and writes the host file system directly, and async methods run on worker threads.
 Everything in the native package's [guide](../casclib/docs/guide.md),
-[API reference](../casclib/docs/api.md) and [command line](../casclib/docs/cli.md) applies, except online
+[API reference](../casclib/docs/api.md) and [command line](../casclib/docs/cli.md) applies, including online
 storage.
 The `runtime` export is `'wasm'` here and `'native'` there.
 

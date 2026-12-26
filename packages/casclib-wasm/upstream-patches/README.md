@@ -6,12 +6,13 @@
 |---|---|
 | `0001` Support building for WASI (wasi-sdk) | None (proven, see below) |
 | `0002` Open storages on read-only file systems; keep socket errors | **Bug fix, changes native behaviour.** Independent of 0001 |
+| `0003` Support online storages under Node.js (Emscripten) | None: off unless `CASCLIB_NODE_SOCKETS` is defined. Needs 0001 |
 
 ## Use in this repo
 
 Applied during the WebAssembly build only: see [Upstream patches](../../../docs/webassembly.md#upstream-patches), which also covers submodule bumps.
 
-`wasm.config.mjs` defines `CASCLIB_NO_SOCKETS`, which 0001 adds, and 0002 makes online opens fail with `ERROR_NOT_SUPPORTED` instead of `ERROR_SUCCESS`. `.gitattributes` keeps the files byte-exact: the `CMakeLists.txt` hunk is CRLF upstream.
+`wasm.config.mjs` defines `CASCLIB_NODE_SOCKETS`, which 0003 adds. 0002 makes a failed online open report the network error instead of `ERROR_SUCCESS`. `.gitattributes` keeps the files byte-exact: the `CMakeLists.txt` hunk is CRLF upstream.
 
 ## What they change
 
@@ -25,6 +26,10 @@ Applied during the WebAssembly build only: see [Upstream patches](../../../docs/
 - `CheckCascBuildFileExact()` / `FileAlreadyExists()` opened files read-write just to test that they exist. So a storage on a read-only filesystem or in a non-writable directory fails to open, with `ERROR_FILE_NOT_FOUND`.
 - `BaseHttp_Open()` overwrote the socket error with `ERROR_SUCCESS`.
 
+**0003**
+- New `CASCLIB_NODE_SOCKETS`, for Emscripten builds that run in Node.js. Replaces connect, send and receive in `Sockets.cpp` with `node:net` in a helper worker; the calling thread blocks in `Atomics.wait()`. Everything above the socket is unchanged.
+- In a browser, online opens fail with `ERROR_NOT_SUPPORTED`.
+
 ## How they were verified
 
 - **Unmodified upstream:** Emscripten 7.0.5 builds it. wasi-sdk 35 does not compile it (`sys/mman.h`, `netdb.h` on preview 1, `O_LARGEFILE`).
@@ -32,6 +37,7 @@ Applied during the WebAssembly build only: see [Upstream patches](../../../docs/
 - **Native neutrality (0001):** every translation unit was preprocessed with gcc 15 (Alpine) before and after the patch, together with the CMake compile flags. All 31 TUs are byte-identical. MSVC and macOS were not run; every added line sits behind a condition that is false there (`__wasi__`, `__wasip1__`, `WASI` in CMake, or `#ifndef O_LARGEFILE`, which only matters where the code fails to compile today).
 - **Runtime, WASI preview 1 under Node.js `node:wasi` on Linux:** opens a local Heroes of the Storm storage mounted **read-only** (which needs 0002 too). It finds 10,039 `*.txt` files, the same as native, and reads one with an identical SHA-1. `CascOpenOnlineStorage()` returns `ERROR_NOT_SUPPORTED`.
 - **0002, natively (Linux, gcc):** the same read-only storage fails to open before the patch (error 2) and opens after it (10,039 files).
+- **0003, Node.js 26 with Emscripten 6.0.2:** the `hero`, `s2`, `agent` and `rtro` online test suites pass against Blizzard's CDN, with synchronous and asynchronous opens. `hero` downloads the same number of files and bytes as native. A local test server covered reused, dropped and reset connections, split and 5 MB responses, and four threads at once.
 
 ## Submitting
 
@@ -42,7 +48,7 @@ git am /path/to/packages/casclib-wasm/upstream-patches/*.patch
 git push -u origin wasm-support   # then open a PR against ladislav-zezula/CascLib
 ```
 
-Submit `0002` as its own PR if you want the wasm change reviewed separately; the two apply independently.
+Submit `0002` as its own PR if you want the wasm change reviewed separately; 0001 and 0002 apply independently, and 0003 needs 0001.
 
 ## Related upstream issues found (not patched)
 

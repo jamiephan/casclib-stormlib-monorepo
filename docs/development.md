@@ -44,7 +44,8 @@ directory: `npx vitest run test/errors.test.ts` or `npx vitest run -t "name"`.
   and need a network. `test/fake-storage.ts` is an in-memory binding for offline tests of
   the wrapper logic.
 - `stormlib` uses the archives in `test/files/`.
-- Native suites also run against the wasm packages, except the CDN ones. A test that uses the
+- Native suites also run against the wasm packages, except `hero.online-storage.test.ts`,
+  which is too slow there. A test that uses the
   built `dist/` must find it through `test/package-root.ts`, or it would test the native
   package twice. Behaviour specific to wasm goes in `packages/<lib>-wasm/test/`.
 

@@ -82,11 +82,20 @@ and StormLib. The submodule stays at its pinned commit, and native builds never 
 
 Each folder's README explains its patches and how they were verified.
 
+## Online storage
+
+CascLib downloads through blocking sockets, and Emscripten's can't block. CascLib patch `0003`
+(`CASCLIB_NODE_SOCKETS`, set in `wasm.config.mjs`) replaces them in Node.js: each thread that
+uses the network starts a helper worker that owns its `node:net` connections, and sleeps in
+`Atomics.wait()` until the helper has finished. So `openOnline()` stays synchronous, as in the
+native package. HTTP, Ribbit and response parsing are still CascLib's own code.
+
 ## Limits
 
-- **No online CASC storage.** CascLib's network code uses blocking BSD sockets, which
-  Emscripten can't provide. `CASCLIB_NO_SOCKETS` compiles it out, and online opens fail with
-  `ERROR_NOT_SUPPORTED`.
+- **Online CASC storage works in Node.js only.** Browsers have no TCP, so opening one there
+  fails with `ERROR_NOT_SUPPORTED`. See [Online storage](#online-storage).
+- **Slow for millions of small results.** Every N-API call crosses into JavaScript, so listing
+  all 1.6 million files of Heroes of the Storm takes about a minute (native: 12 s).
 - **Browsers get the low-level binding only.** The `Storage`, `Archive` and `File` classes use
   `node:fs`.
 - **4 GB of memory** at most, the wasm32 limit.

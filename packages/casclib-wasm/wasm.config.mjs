@@ -4,9 +4,9 @@
 export default {
   sourcePackage: '../casclib',
   defines: [
-    // Added by upstream-patches/0001: compiles common/Sockets.cpp as a stub. Its
-    // blocking BSD sockets can't work under Emscripten, so opening online
-    // storage fails with ERROR_NOT_SUPPORTED.
-    'CASCLIB_NO_SOCKETS',
+    // Added by upstream-patches/0003: online storages use node:net through a helper
+    // worker, because Emscripten's sockets can't block. In a browser, opening one
+    // fails with ERROR_NOT_SUPPORTED.
+    'CASCLIB_NODE_SOCKETS',
   ],
 };
