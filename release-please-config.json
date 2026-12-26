@@ -6,7 +6,35 @@
   "draft": true,
   "force-tag-creation": true,
   "packages": {
-    "packages/casclib": { "component": "casclib" },
-    "packages/stormlib": { "component": "stormlib" }
-  }
+    "packages/casclib": {
+      "component": "casclib"
+    },
+    "packages/stormlib": {
+      "component": "stormlib"
+    },
+    "packages/casclib-wasm": {
+      "component": "casclib-wasm"
+    },
+    "packages/stormlib-wasm": {
+      "component": "stormlib-wasm"
+    }
+  },
+  "plugins": [
+    {
+      "type": "linked-versions",
+      "groupName": "casclib",
+      "components": [
+        "casclib",
+        "casclib-wasm"
+      ]
+    },
+    {
+      "type": "linked-versions",
+      "groupName": "stormlib",
+      "components": [
+        "stormlib",
+        "stormlib-wasm"
+      ]
+    }
+  ]
 }

@@ -1,0 +1,56 @@
+name: Build and test (WebAssembly)
+
+# Reusable counterpart of build-test.yml for the @jamiephan/<lib>-wasm packages: one
+# platform-independent build, called by pr-test.yml and release.yml. See docs/webassembly.md.
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: JSON array of package directory names under packages/, e.g. ["casclib-wasm"]
+        required: true
+        type: string
+      upload:
+        description: Upload wasm/ as an artifact (wasm-<pkg>) for publishing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(inputs.packages) }}
+    env:
+      PKG_DIR: packages/${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The C++ sources belong to the native package: casclib-wasm -> packages/casclib/thirdparty.
+      - run: git submodule update --init --depth 1 "${PKG_DIR%-wasm}/thirdparty"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Pinned by digest, in step with EMSDK_IMAGE in scripts/wasm/docker.mjs (which says why
+      # this version). Dependabot does not update docker:// refs: bump tag + digest by hand.
+      - uses: docker://emscripten/emsdk:6.0.2@sha256:644883f58ca15c38c8be59b3a727ba0eff347729bc31d50a3348a6c9ed92bc07
+        with:
+          entrypoint: node
+          args: scripts/wasm/build.mjs ${{ env.PKG_DIR }}
+      - working-directory: ${{ env.PKG_DIR }}
+        run: pnpm run build && pnpm typecheck && pnpm test
+      - if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-${{ matrix.package }}
+          path: ${{ env.PKG_DIR }}/wasm
+          if-no-files-found: error

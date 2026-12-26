@@ -107,36 +107,3 @@ jobs:
           name: prebuilds-${{ matrix.package }}-${{ strategy.job-index }}
           path: ${{ env.PKG_DIR }}/prebuilds
           if-no-files-found: error
-
-  # Experimental WebAssembly fallback (Emscripten + emnapi): prebuilds/wasm32/<pkg>.{js,wasm},
-  # loaded by lib/bindings.ts when no native build matches. Test-only for now: it does not
-  # upload, so release.yml publishes exactly the 8 native targets.
-  wasm:
-    name: ${{ matrix.package }} on wasm32
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        package: ${{ fromJSON(inputs.packages) }}
-    env:
-      PKG_DIR: packages/${{ matrix.package }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: git submodule update --init --depth 1 ${{ env.PKG_DIR }}/thirdparty
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      # Emscripten 6.0.2 is the newest release emnapi 1.11.x works with (6.0.3 renamed the
-      # getUnsharedTextDecoderView macro its JS library uses). Pinned by digest; Dependabot
-      # does not update docker:// refs: bump tag + digest by hand, in step with emnapi.
-      - uses: docker://emscripten/emsdk:6.0.2@sha256:644883f58ca15c38c8be59b3a727ba0eff347729bc31d50a3348a6c9ed92bc07
-        with:
-          entrypoint: node
-          args: scripts/build-wasm.mjs ${{ env.PKG_DIR }}
-      # casclib's CDN suites are excluded in wasm mode (no network layer); see vitest.config.ts.
-      - working-directory: ${{ env.PKG_DIR }}
-        run: pnpm run build && pnpm typecheck && pnpm run test:wasm

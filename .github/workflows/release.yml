@@ -1,7 +1,8 @@
 name: Release
 
-# release-please opens a release PR per package; merging it tags + creates a draft GitHub
-# release, then this workflow builds all prebuilds, publishes to npm, and un-drafts the release.
+# release-please opens one release PR per library (<lib> and <lib>-wasm share a version);
+# merging it tags + creates a draft GitHub release per package, then this workflow builds all
+# prebuilds and wasm modules, publishes to npm, and un-drafts the releases.
 # Keep the filename `release.yml` — npm trusted publishing (OIDC) is bound to it.
 
 on:
@@ -25,28 +26,42 @@ jobs:
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       paths_released: ${{ steps.release.outputs.paths_released }}
-      packages_released: ${{ steps.names.outputs.packages }}
+      native: ${{ steps.names.outputs.native }}
+      wasm: ${{ steps.names.outputs.wasm }}
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
-      # build-test.yml takes package directory names: ["packages/casclib"] -> ["casclib"]
+      # The build workflows take package directory names, native and -wasm separately:
+      # ["packages/casclib", "packages/casclib-wasm"] -> native ["casclib"], wasm ["casclib-wasm"]
       - id: names
         if: steps.release.outputs.releases_created == 'true'
         env:
           PATHS: ${{ steps.release.outputs.paths_released }}
-        run: echo "packages=$(jq -c 'map(split("/") | last)' <<< "$PATHS")" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "native=$(jq -c 'map(split("/") | last | select(endswith("-wasm") | not))' <<< "$PATHS")" >> "$GITHUB_OUTPUT"
+          echo "wasm=$(jq -c 'map(split("/") | last | select(endswith("-wasm")))' <<< "$PATHS")" >> "$GITHUB_OUTPUT"
 
   # Same build + test as every PR (build-test.yml), plus uploading the prebuilds.
   build:
     needs: release-please
-    if: needs.release-please.outputs.releases_created == 'true'
+    if: needs.release-please.outputs.releases_created == 'true' && needs.release-please.outputs.native != '[]'
     uses: ./.github/workflows/build-test.yml
     with:
-      packages: ${{ needs.release-please.outputs.packages_released }}
+      packages: ${{ needs.release-please.outputs.native }}
       upload-prebuilds: true
 
+  build-wasm:
+    needs: release-please
+    if: needs.release-please.outputs.releases_created == 'true' && needs.release-please.outputs.wasm != '[]'
+    uses: ./.github/workflows/build-test-wasm.yml
+    with:
+      packages: ${{ needs.release-please.outputs.wasm }}
+      upload: true
+
   publish:
-    needs: [release-please, build]
+    needs: [release-please, build, build-wasm]
+    # A skipped build (nothing of that kind released) must not skip publishing; a failed one must.
+    if: ${{ !cancelled() && !failure() && needs.release-please.outputs.releases_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # rewrite the GitHub release notes after publish
@@ -56,8 +71,9 @@ jobs:
         path: ${{ fromJSON(needs.release-please.outputs.paths_released) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Only the released package's upstream submodule, shallow.
-      - run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
+      # The native tarball ships the upstream sources: only that submodule, shallow.
+      - if: ${{ !endsWith(matrix.path, '-wasm') }}
+        run: git submodule update --init --depth 1 ${{ matrix.path }}/thirdparty
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -70,12 +86,23 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - id: pkg
         run: echo "name=$(basename ${{ matrix.path }})" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: endsWith(matrix.path, '-wasm')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ matrix.path }}/wasm
+          name: wasm-${{ steps.pkg.outputs.name }}
+      - name: Verify the WebAssembly build is present
+        if: endsWith(matrix.path, '-wasm')
+        working-directory: ${{ matrix.path }}/wasm
+        run: ls node/index.cjs node/*.wasm web/emnapi.js web/buffer-shim.js web/*.wasm LICENSE.*
+      - if: ${{ !endsWith(matrix.path, '-wasm') }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ matrix.path }}/prebuilds
           pattern: prebuilds-${{ steps.pkg.outputs.name }}-*
           merge-multiple: true
       - name: Verify all platform prebuilds are present
+        if: ${{ !endsWith(matrix.path, '-wasm') }}
         working-directory: ${{ matrix.path }}
         run: |
           for p in linux-x64 linux-arm64; do
@@ -85,16 +112,17 @@ jobs:
             ls prebuilds/$p/*.node
           done
       # Build dist/ (tsc) — the install above skipped all scripts. The tarball
-      # ships dist/ + the downloaded prebuilds/; no native compile happens here.
+      # ships dist/ + the downloaded prebuilds/ or wasm/; nothing is compiled here.
       - working-directory: ${{ matrix.path }}
         run: pnpm run build && npm publish --provenance --access public
       # release-please creates the release as a draft (release-please-config.json `draft`) and
       # can't template titles/bodies. After npm publish succeeds: set the project title, render
-      # release-please's changelog into .github/release-notes-template.md, and make it public.
+      # release-please's changelog into .github/release-notes-template[-wasm].md, and make it public.
       - name: Format and publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           PKG: ${{ steps.pkg.outputs.name }}
+          TEMPLATE: .github/release-notes-template${{ endsWith(matrix.path, '-wasm') && '-wasm' || '' }}.md
         run: |
           export VERSION=$(node -p "require('./${{ matrix.path }}/package.json').version")
           TAG="$PKG/v$VERSION"
@@ -112,7 +140,7 @@ jobs:
               export COMPARE_URL="https://github.com/$GITHUB_REPOSITORY/commits/$TAG"
             fi
             envsubst '${CHANGELOG} ${COMPARE_URL} ${PKG} ${VERSION} ${GITHUB_REPOSITORY}' \
-              < .github/release-notes-template.md > release-notes.md
+              < "$TEMPLATE" > release-notes.md
             gh release edit "$TAG" --title "@jamiephan/$PKG v$VERSION" --notes-file release-notes.md
           fi
           gh release edit "$TAG" --draft=false
