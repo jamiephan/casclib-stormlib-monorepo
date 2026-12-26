@@ -1,5 +1,7 @@
 # WebAssembly / WASI port of `@jamiephan/casclib` and `@jamiephan/stormlib`
 
+> Dated research and benchmark record. Paths and mechanisms below (`prebuilds/wasm32`, `*_FORCE_WASM`, `scripts/build-wasm.mjs`, the run-time fallback) describe the first prototype. WebAssembly now ships as separate `-wasm` packages: see [WebAssembly build](../webassembly.md).
+
 Research date: 2026-12-20. Submodule revisions audited: CascLib `52f2edc` (3.0-27), StormLib `d60b7e6` (v9.20-566).
 No Emscripten, wasi-sdk or clang toolchain is installed on the research host, so **nothing here was compiled**.
 Every "compiles" claim is a reading of upstream headers and libc headers, and is marked *(unverified, not compiled)* where it matters.

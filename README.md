@@ -4,14 +4,19 @@
 [![NPM Version](https://img.shields.io/npm/v/%40jamiephan%2Fcasclib?logo=npm&label=%40jamiephan%2Fcasclib)](https://www.npmjs.com/package/@jamiephan/casclib)
 [![NPM Version](https://img.shields.io/npm/v/%40jamiephan%2Fstormlib?logo=npm&label=%40jamiephan%2Fstormlib)](https://www.npmjs.com/package/@jamiephan/stormlib)
 
-A monorepo containing Node.js native bindings for [**CascLib**](https://github.com/ladislav-zezula/CascLib) and [**StormLib**](https://github.com/ladislav-zezula/StormLib) - libraries for reading and writing Blizzard game archives.
+A monorepo containing Node.js bindings, native and WebAssembly, for [**CascLib**](https://github.com/ladislav-zezula/CascLib) and [**StormLib**](https://github.com/ladislav-zezula/StormLib) - libraries for reading and writing Blizzard game archives.
 
 ## 📦 Packages
 
-- **[@jamiephan/casclib](https://www.npmjs.com/package/@jamiephan/casclib)** - Native bindings for CascLib (CASC storage from modern Blizzard games) 
-  - [./packages/casclib](./packages/casclib)
-- **[@jamiephan/stormlib](https://www.npmjs.com/package/@jamiephan/stormlib)** - Native bindings for StormLib (MPQ archives from classic Blizzard games) 
-  - [./packages/stormlib](./packages/stormlib)
+| Package | Reads | Runs on |
+| --- | --- | --- |
+| [`@jamiephan/casclib`](packages/casclib/README.md) | CASC storage (modern Blizzard games) | Node.js, native addon |
+| [`@jamiephan/stormlib`](packages/stormlib/README.md) | MPQ archives (classic Blizzard games), also writes them | Node.js, native addon |
+| [`@jamiephan/casclib-wasm`](packages/casclib-wasm/README.md) | Same as `casclib`, local storage only | Node.js on any platform, browsers (WebAssembly, experimental) |
+| [`@jamiephan/stormlib-wasm`](packages/stormlib-wasm/README.md) | Same as `stormlib` | Node.js on any platform, browsers (WebAssembly, experimental) |
+
+Each `-wasm` package has the same API and command line as its native counterpart. Start with the
+native one, and use WebAssembly where it can't be installed or in a browser.
 
 ## Command Line
 
@@ -38,8 +43,13 @@ Both CLIs work the same way: `-m/--mask` and `-x/--exclude` select files (defaul
 allows overwriting, and `-v/--verbose` lists processed files and shows full error
 details. Exit status is 0 on success, 1 on failure and 2 for invalid usage.
 
-See the [CASC CLI reference](packages/casclib/README.md#command-line) and
-[MPQ CLI reference](packages/stormlib/README.md#command-line) for options and examples.
+See the [CASC CLI reference](packages/casclib/docs/cli.md) and
+[MPQ CLI reference](packages/stormlib/docs/cli.md) for options and examples.
+
+## Documentation
+
+All guides and references, for users and contributors: [docs](docs/README.md).
+Runnable WebAssembly examples: [examples/wasm](examples/wasm/README.md).
 
 ## 📄 License
 
@@ -52,4 +62,3 @@ MIT
 
 For issues and questions:
 - GitHub Issues: [Create an issue](https://github.com/jamiephan/casclib-stormlib-monorepo/issues)
-- Documentation: See individual package READMEs
